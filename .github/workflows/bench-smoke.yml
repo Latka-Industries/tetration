@@ -1,0 +1,112 @@
+# THI-895: short small-tier query bench so the Python harness does not rot.
+# Manual only — large/extra tiers stay local (disk + runtime).
+# Not on the PR Test Suite / MSRV matrix. Timing is recorded, not gated.
+name: Bench smoke
+
+on:
+  workflow_dispatch:
+
+jobs:
+  small-tier:
+    name: small-tier bench (CPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libnetcdf-dev libhdf5-dev pkg-config cmake
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95
+
+      - name: Cache Cargo
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-bench-smoke-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build release CLI
+        run: cargo build --release
+
+      - name: Install uv + Python 3.13
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: fixtures/uv.lock
+
+      - name: Install fixture Python deps
+        run: uv sync --directory fixtures --frozen
+
+      - name: Small-tier bench (CPU)
+        run: |
+          set -o pipefail
+          uv run --directory fixtures bench-large --tier small --ops default --tet-device cpu 2>&1 | tee bench-smoke.log
+
+      - name: Fail on generate/convert/query/spec errors
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          log_path = pathlib.Path("bench-smoke.log")
+          results = pathlib.Path("fixtures/bench_results")
+          latest_md = results / "latest.md"
+          reports = sorted(results.glob("runs/*/report.json"))
+          errors: list[str] = []
+
+          if not latest_md.is_file():
+              errors.append(f"missing {latest_md}")
+          if not reports:
+              errors.append("missing fixtures/bench_results/runs/*/report.json")
+          if log_path.is_file() and "spec verify failed" in log_path.read_text(encoding="utf-8"):
+              errors.append("spec value check failed (see bench-smoke.log)")
+
+          if reports:
+              payload = json.loads(reports[-1].read_text(encoding="utf-8"))
+              convert_rows = payload.get("convert") or []
+              if len(convert_rows) != 3:
+                  errors.append(f"expected 3 convert rows, got {len(convert_rows)}")
+              for row in convert_rows:
+                  if row.get("convert_s") is None:
+                      errors.append(
+                          f"convert failed for {row.get('format')}/{row.get('tier')}"
+                      )
+              for op, rows in (payload.get("operations") or {}).items():
+                  if len(rows) != 3:
+                      errors.append(f"expected 3 {op} rows, got {len(rows)}")
+                  for row in rows:
+                      loc = f"{row.get('format')}/{row.get('tier')} {op}"
+                      if row.get("tet_s") is None:
+                          errors.append(f"query failed for {loc}")
+                      if row.get("mismatch"):
+                          errors.append(f"value mismatch for {loc}")
+
+          if errors:
+              print("bench smoke failed:", file=sys.stderr)
+              for err in errors:
+                  print(f"  - {err}", file=sys.stderr)
+              sys.exit(1)
+          print("bench smoke checks passed")
+          PY
+
+      - name: Upload bench report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: bench-smoke-${{ github.run_id }}
+          path: |
+            fixtures/bench_results/
+            bench-smoke.log
+          if-no-files-found: warn
