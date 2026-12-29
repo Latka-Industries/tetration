@@ -26,6 +26,7 @@
 - Reads, spills, and reductions with a preview no longer fail with "unset elements" when float data contains NaN. Missing chunks are detected from tile geometry.
 - `arg_min` / `arg_max` return the lowest index on ties regardless of chunk layout or parallelism, and skip NaN.
 - Publishing several parts together keeps each dataset's attributes, dimension names, coordinates, and category labels. Conflicting metadata for the same dataset now fails the publish and `--dry-run` (THI-901).
+- Concurrent publishes of the same local generation can no longer mix up each other's data. A failed publish also releases its lock, so it can be retried right away (THI-902).
 - `min` / `max` skip NaN on every CPU path and return NaN when all values are NaN. SIMD paths previously depended on the CPU architecture.
 - Out-of-core `count` on `u8`, `u16`, and `i16` no longer undercounts or panics, and out-of-core previews follow row-major order for tiled chunks.
 - `i32` sums on ARM64 keep full precision above 2^24, and `u64` sums on x86-64 handle values above `i64::MAX`.

@@ -142,6 +142,8 @@ example.tet.d/
 6. Atomically set `CURRENT` → `G`.
 7. Staging GC optional afterward (decision **D**): sealed verify must **not** require staging files.
 
+**Local locking:** `publish_parts` takes the `publishing/<G>/` lock before it builds and merges inside that directory. A second publisher for the same `G` fails with a lock-held error and leaves the holder's files alone. If the build or seal returns an error, the holder removes its lock directory, so a retry needs no `--abort`. A process that crashes still leaves the directory behind.
+
 **Stale lock:** if `publishing/<G>/` is older than N and heartbeat is dead, `tet verify` / `tet repair` may **quarantine** the dir. Taking over requires explicit **`--force`** (decision **G**). On `PackageStore`, the same rule is [`PublishOptions::force`](../src/catalog/store/publish_lock.rs) via `begin_publish_store` / `publish_staged_parts_with_options` (0.3.2).
 
 ### Merged metadata

@@ -827,7 +827,12 @@ pub fn dry_run_publish_parts_with_options(
     Ok(validation)
 }
 
-/// Single committer: freeze `part_ids` → merge into `packed.tet` → seal generation `G`.
+/// Single committer: freeze `part_ids` → lock `publishing/<G>/` → merge into `packed.tet` →
+/// seal generation `G`.
+///
+/// The merge is built inside the lock directory. A publisher that loses the lock returns
+/// [`CatalogError::PublishLockHeld`] and changes nothing. A failure after taking the lock
+/// removes the lock and the partial build.
 ///
 /// Rejects differing overlaps and (by default) dtype/shape changes vs `CURRENT`. Does not GC
 /// staging. Crash before seal leaves `CURRENT` unchanged. Compact happens inside this step
@@ -869,23 +874,9 @@ pub fn publish_parts_with_options(
         .collect();
     let path_refs: Vec<&Path> = part_paths.iter().map(PathBuf::as_path).collect();
 
-    let packed_tmp = package
-        .root()
-        .join(format!(".publish-{generation}.tet.tmp"));
-    // Best-effort cleanup if we fail after creating the temp.
-    let merge_result = merge_labeled_tet_files(&packed_tmp, &path_refs, part_ids);
-    if let Err(e) = merge_result {
-        let _ = fs::remove_file(&packed_tmp);
-        return Err(e);
-    }
-
-    if let Err(e) = package.begin_publish(generation) {
-        let _ = fs::remove_file(&packed_tmp);
-        return Err(e);
-    }
-
-    let seal = package.seal_generation(generation, &packed_tmp, part_ids.to_vec());
-    let _ = fs::remove_file(&packed_tmp);
-    seal?;
+    // Lock before building so a second publisher for `G` stops without touching anything.
+    package.publish_locked(generation, part_ids.to_vec(), |scratch| {
+        merge_labeled_tet_files(scratch, &path_refs, part_ids)
+    })?;
     package.read_manifest(generation)
 }
