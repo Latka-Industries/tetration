@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use metal::{CompileOptions, ComputePipelineState, Device, MTLResourceOptions, MTLSize};
 
 use crate::query::fold::reduction::{ReductionKind, ScalarReductionResult};
-use crate::query::gpu::{self, GPU_VRAM_BUFFER_FRACTION};
+use crate::query::gpu::GPU_VRAM_BUFFER_FRACTION;
 
 const BLOCK_THREADS: u64 = 256;
 const MSL_SRC: &str = r#"
@@ -170,20 +170,6 @@ pub(crate) fn reduce_f32_scalar(
             ..ScalarReductionResult::default_fields(0)
         });
     }
-    if matches!(kind, ReductionKind::Var | ReductionKind::Std) {
-        let var = gpu::host_f32_population_variance(host);
-        return Ok(ScalarReductionResult {
-            element_count: n,
-            var_scalar: Some(var),
-            std_scalar: if matches!(kind, ReductionKind::Std) {
-                Some(var.sqrt())
-            } else {
-                None
-            },
-            ..ScalarReductionResult::default_fields(n)
-        });
-    }
-
     let state = metal_state().map_err(|e| e.to_string())?;
     let in_buf = state.device.new_buffer_with_data(
         host.as_ptr().cast(),
@@ -192,10 +178,6 @@ pub(crate) fn reduce_f32_scalar(
     );
 
     match kind {
-        ReductionKind::Count => Ok(ScalarReductionResult {
-            element_count: n,
-            ..ScalarReductionResult::default_fields(n)
-        }),
         ReductionKind::Sum | ReductionKind::Mean => {
             let sum = block_tree_reduce_f32(state, &state.kernels.sum, &in_buf, n)?;
             let sum_f64 = f64::from(sum);

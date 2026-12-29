@@ -10,7 +10,7 @@ use std::thread;
 
 use crate::query::decode::chunk_decode::{visit_planned_chunk, visit_planned_chunk_f16};
 use crate::query::device::DeviceRoute;
-use crate::query::fold::reduction::{ReductionKind, ScalarReductionResult, ValueAccum};
+use crate::query::fold::reduction::{ReductionKind, ScalarReductionResult};
 use crate::query::fold::{self, FoldPlanOutcome};
 use crate::query::types::{PlannedChunkIo, ReadPlan, TetError};
 
@@ -132,23 +132,6 @@ pub(crate) fn streaming_fold_chunk_subset(
         chunk_indices,
         pipeline,
     } = req;
-
-    if matches!(kind, ReductionKind::Var | ReductionKind::Std) {
-        return streaming_cpu_value_fold(
-            &StreamingFoldRequest {
-                backend,
-                used,
-                cuda_device,
-                mmap,
-                plan,
-                max_preview,
-                kind,
-                route,
-                f16_input,
-            },
-            chunk_indices,
-        );
-    }
 
     let indices: Vec<usize> = match chunk_indices {
         Some(ix) => ix.to_vec(),
@@ -332,76 +315,6 @@ fn reduce_chunk_payload(
     Ok(())
 }
 
-fn streaming_cpu_value_fold(
-    fold: &StreamingFoldRequest<'_>,
-    chunk_indices: Option<&[usize]>,
-) -> Result<(FoldPlanOutcome, DeviceRoute), &'static str> {
-    let used = fold.used;
-    let cuda_device = fold.cuda_device;
-    let mmap = fold.mmap;
-    let plan = fold.plan;
-    let max_preview = fold.max_preview;
-    let kind = fold.kind;
-    let route = &fold.route;
-    let f16_input = fold.f16_input;
-
-    let indices: Vec<usize> = match chunk_indices {
-        Some(ix) => ix.to_vec(),
-        None => (0..plan.chunks.len()).collect(),
-    };
-    let n = plan.logical_element_count;
-    let preview_cap = max_preview.min(n);
-    let mut preview = vec![0.0_f32; preview_cap];
-    let mut value = ValueAccum::default();
-    let mut total_bytes_read_from_disk = 0u64;
-
-    for &i in &indices {
-        let c = &plan.chunks[i];
-        let (chunk_bytes, vals) = collect_planned_chunk_values(
-            mmap,
-            plan,
-            c,
-            preview_cap,
-            preview.as_mut_slice(),
-            f16_input,
-        )
-        .map_err(|_| "gpu_host_decode_failed")?;
-        total_bytes_read_from_disk = total_bytes_read_from_disk
-            .checked_add(chunk_bytes)
-            .ok_or("gpu_host_decode_failed")?;
-        if matches!(kind, ReductionKind::Var | ReductionKind::Std) {
-            value.push_f32_le_bytes(bytemuck::cast_slice(&vals), ReductionKind::Var);
-        } else {
-            fold_values_into_cpu_accum(&vals, kind, &mut value);
-        }
-    }
-
-    if value.is_empty() {
-        return Err("gpu_empty_selection");
-    }
-
-    fold::shared::require_fold_input(n > 0).map_err(|_| "gpu_empty_selection")?;
-
-    let operation = value.finish_scalar(kind).into();
-    let outcome = fold::shared::build_fold_plan_outcome(
-        preview,
-        max_preview,
-        n,
-        total_bytes_read_from_disk,
-        operation,
-    );
-    let ok_route = DeviceRoute {
-        requested: route.requested,
-        used,
-        fallback_reason: None,
-        gpu_reduce: true,
-        gpu_pipeline: false,
-        gpu_multi: route.gpu_multi,
-        cuda_device,
-    };
-    Ok((outcome, ok_route))
-}
-
 pub(crate) fn collect_planned_chunk_values(
     mmap: &[u8],
     plan: &ReadPlan,
@@ -436,17 +349,6 @@ pub(crate) fn collect_chunk_with(
         visit_planned_chunk(mmap, plan, c, push)?
     };
     Ok((bytes, vals))
-}
-
-fn fold_values_into_cpu_accum(vals: &[f32], kind: ReductionKind, value: &mut ValueAccum) {
-    for &v in vals {
-        match kind {
-            ReductionKind::ArgMin | ReductionKind::ArgMax => {
-                unreachable!("gpu streaming does not support argmin/argmax")
-            }
-            _ => value.push_kind(f64::from(v), kind),
-        }
-    }
 }
 
 /// Partial fold over a chunk index subset (no preview), for multi-GPU merge.

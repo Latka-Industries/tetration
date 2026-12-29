@@ -58,8 +58,7 @@ pub(crate) fn try_multi_driver_fold(
     #[cfg(feature = "tetration-rocm")]
     rocm::vram_check(0, 0)?;
     let n_devices = visible_driver_device_count();
-    // Var/std run on the host and have no mergeable scalar partial.
-    if n_devices <= 1 || matches!(kind, ReductionKind::Var | ReductionKind::Std) {
+    if n_devices <= 1 {
         let device_index = 0;
         let backend = driver_backend(device_index)?;
         return super::streaming_fold::try_streaming_f32_fold(StreamingFoldRequest {

@@ -125,10 +125,10 @@ See also [`docs/roadmap.md`](roadmap.md) Phase 12 and [`docs/writer_protocol_v2.
 
 1. **Host decode** — mmap + chunk decode unchanged (raw **0** / zstd **1**).
 2. **GPU path (when routed)** — tier-A/B **`f32`** or **`f16`** (promoted to **`f32`** per chunk on device):
-   - **Dense:** host **`f32`** materialize when the host-RAM gate allows, then block-reduce on device for **`sum`**, **`mean`**, **`min`**, **`max`**, **`count`** (`tetration-metal` / `tetration-gpu` / `tetration-rocm`).
+   - **Dense:** host **`f32`** materialize when the host-RAM gate allows, then block-reduce on device for **`sum`**, **`mean`**, **`min`**, **`max`** (`tetration-metal` / `tetration-gpu` / `tetration-rocm`).
    - **Streaming:** per-chunk decode + device partials + host merge ([`streaming_fold.rs`](../src/query/gpu/streaming_fold.rs)) when a full dense buffer does not fit; optional decode∥GPU pipeline when `chunk_count > 1`.
    - **Multi-GPU:** `cuda:multi` shards chunks across visible devices ([`multi.rs`](../src/query/gpu/multi.rs)). `rocm:multi` currently runs the streaming path on device 0.
-   - **Host (`f64` SIMD):** population **`var`** / **`std`** (`ddof = 0`) — per-chunk on the streaming path; dense path uses host SIMD after materialize (GPU f32 sumsq was numerically wrong at ~10⁹ elements).
+   - **CPU only:** `count`, `var`, and `std` have no GPU kernel, so they run on the CPU and report `gpu_unsupported_op`.
 3. **CPU streaming** — parallel chunk fold or out-of-core linear scan when GPU is not selected or falls back.
 
 Preview JSON / **`stats`**: `device_requested`, `device_used`, `device_fallback_reason`, `device_gpu_reduce`, `device_gpu_pipeline`, `device_gpu_multi`.
@@ -163,8 +163,8 @@ Constants: [`GPU_HOST_MATERIALIZE_RAM_FRACTION`](../src/query/device.rs), [`GPU_
 | `gpu_feature_disabled`          | Requested GPU but crate not built with `tetration-metal` / `tetration-gpu` / `tetration-rocm`.                                                                   |
 | `gpu_host_materialize_exceeded` | Dense host buffer over budget; engine may still use **streaming GPU fold** when GPU features are enabled (not an automatic CPU-only refusal). |
 | `auto_below_size_threshold`     | `auto` and logical selection &lt; 64 MiB.                                                                                                     |
-| `gpu_unsupported_dtype`         | Not dense **`f32`**.                                                                                                                          |
-| `gpu_unsupported_op`            | Tier-C / partial-axis / unsupported scalar op.                                                                                                |
+| `gpu_unsupported_dtype`         | Not **`f32`** or **`f16`**.                                                                                                                          |
+| `gpu_unsupported_op`            | Partial-axis op, or a scalar op other than `sum`, `mean`, `min`, `max`.                                                                                                |
 | `tier_c_materialize`            | `median` / `quantile` / `histogram` need full materialize path.                                                                               |
 | `preview_or_spill_only`         | No `operation` in query.                                                                                                                      |
 
@@ -186,7 +186,7 @@ Default crate features do **not** link GPU backends. CI uses platform feature se
 
 | Tier                 | Typical `device` (auto / metal on M4 Max)  | Notes                                                                                        |
 | -------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| **large** (~6.7 GiB) | `metal` when RAM allows                    | sum/mean/min/max on GPU; var/std on host SIMD.                                               |
+| **large** (~6.7 GiB) | `metal` when RAM allows                    | sum/mean/min/max on GPU; var/std on CPU.                                                     |
 | **extra** (~20 GiB)  | `cpu` or streaming GPU when built + routed | Dense path refused by host-RAM gate on most laptops; streaming GPU or CPU streaming ~2 s/op. |
 
 Use **`mise run bench:cpu`** for apples-to-apples CPU timing; **`bench:metal`** / **`bench:gpu`** to exercise device routing.

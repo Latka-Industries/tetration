@@ -9,7 +9,7 @@ use super::*;
 use crate::query::gpu::multi::sharded_fold;
 use crate::query::gpu::streaming_fold::collect_planned_chunk_values;
 
-const SHARDED_OPS: [K; 5] = [K::Sum, K::Mean, K::Min, K::Max, K::Count];
+const SHARDED_OPS: [K; 4] = [K::Sum, K::Mean, K::Min, K::Max];
 
 type Folded = Result<(FoldPlanOutcome, DeviceRoute), &'static str>;
 
@@ -194,7 +194,7 @@ fn verify(
 ) {
     let ctx = format!("{} {} {kind:?}", c.fx.dt.wire_label(), c.label);
     r.checked += 1;
-    let (out, used) = match res {
+    let (mut out, used) = match res {
         Ok(pair) => pair,
         Err(e) => return r.fail(format!("{ctx} error"), e.into()),
     };
@@ -216,7 +216,10 @@ fn verify(
         let n = out.operation.element_count;
         r.fail(format!("{ctx} count"), format!("{n:?} != {}", c.vals.len()));
     }
-    if !same(&preview(D::F32, &out), &want.preview, 0.0) {
+    if c.fx.dt == D::F16 && out.f16_preview.is_empty() {
+        crate::query::gpu::restore_f16_preview(&mut out);
+    }
+    if !same(&preview(c.fx.dt, &out), &want.preview, 0.0) {
         r.fail(format!("{ctx} preview"), format!("{:?}", out.f32_preview));
     }
     if got_share != want_share {
@@ -314,9 +317,7 @@ mod hardware {
             K::Mean => ex.operation_mean,
             K::Min => ex.operation_min,
             K::Max => ex.operation_max,
-            K::Var => ex.operation_var,
-            K::Std => ex.operation_std,
-            _ => ex.operation_element_count.map(|n| n as f64),
+            _ => None,
         }
         .unwrap()
     }
@@ -345,14 +346,14 @@ mod hardware {
             ));
             for c in &all_cases {
                 for kind in SHARDED_OPS {
-                    let want = expected_share(c, n, kind != K::Count);
+                    let want = expected_share(c, n, true);
                     let before = reduced(n);
                     let res = fold(c, kind);
                     verify(&mut r, c, kind, res, &delta(&before), &want);
                 }
             }
 
-            // The public query path, including var/std, which stay on the host.
+            // The public query path.
             let c = &all_cases[0];
             let want = scalar_expect(&c.vals, &all);
             for (kind, name) in GPU_OPS {
@@ -361,11 +362,7 @@ mod hardware {
                 assert_eq!(ex.device_fallback_reason, None, "{name}");
                 assert_eq!(ex.device_used, Some(DEVICE_MULTI), "{name}");
                 assert_eq!(ex.device_gpu_multi, Some(true), "{name}");
-                let share = if SHARDED_OPS.contains(&kind) {
-                    expected_share(c, n, true)
-                } else {
-                    vec![0; n]
-                };
+                let share = expected_share(c, n, true);
                 assert_eq!(delta(&before), share, "{name}");
                 let expected = reference(kind, &want.cells[0]);
                 assert!(close(public_value(kind, &ex), expected, 1e-5), "{name}");

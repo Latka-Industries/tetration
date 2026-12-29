@@ -63,7 +63,27 @@ pub(crate) fn try_scalar_gpu_fold(
         return Err("gpu_unsupported_dtype");
     }
     let f16_input = dtype == ElementDtype::F16;
+    let (mut out, used) = dispatch(mmap, plan, max_preview, kind, route, f16_input)?;
+    if f16_input {
+        restore_f16_preview(&mut out);
+    }
+    Ok((out, used))
+}
 
+/// Backends work in `f32`; report `f16` previews in the field the CPU path uses.
+pub(crate) fn restore_f16_preview(out: &mut FoldPlanOutcome) {
+    out.f16_preview = out.f32_preview.drain(..).map(half::f16::from_f32).collect();
+    out.f16_preview_truncated = std::mem::take(&mut out.f32_preview_truncated);
+}
+
+fn dispatch(
+    mmap: &[u8],
+    plan: &ReadPlan,
+    max_preview: usize,
+    kind: ReductionKind,
+    route: DeviceRoute,
+    f16_input: bool,
+) -> Result<(FoldPlanOutcome, DeviceRoute), &'static str> {
     match route.used {
         #[cfg(all(feature = "tetration-metal", target_os = "macos"))]
         "metal" => {
@@ -112,23 +132,3 @@ pub(crate) fn try_scalar_gpu_fold(
     feature = "tetration-metal"
 ))]
 pub(crate) const GPU_VRAM_BUFFER_FRACTION: f64 = 0.85;
-
-/// Population variance (`ddof = 0`) on a dense host `f32` buffer (`f64` sum / sumsq, like CPU fold).
-#[cfg(any(
-    feature = "tetration-gpu",
-    feature = "tetration-rocm",
-    feature = "tetration-metal"
-))]
-#[must_use]
-pub(crate) fn host_f32_population_variance(vals: &[f32]) -> f64 {
-    let n = vals.len();
-    if n == 0 {
-        return 0.0;
-    }
-    let (sum, sumsq) = crate::query::fold::variance_simd::f32_sum_sumsq(vals);
-    let nf = n as f64;
-    let mean = sum / nf;
-    let var = sumsq / nf - mean * mean;
-    // `f64::max` would turn NaN into 0.
-    if var.is_nan() { var } else { var.max(0.0) }
-}

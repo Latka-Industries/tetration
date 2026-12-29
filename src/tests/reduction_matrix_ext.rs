@@ -434,7 +434,7 @@ fn gpu_streaming_matches_reference() {
         );
         let plan = fx.plan("");
         let want = scalar_expect(&fx.vals, &all);
-        for op in [K::Sum, K::Mean, K::Min, K::Max, K::Count, K::Var, K::Std] {
+        for op in [K::Sum, K::Mean, K::Min, K::Max] {
             for max_elems in [0, 9, 100] {
                 for pipeline in [false, true] {
                     let layout = format!("gpu max={max_elems} pipeline={pipeline}");
@@ -455,10 +455,8 @@ fn gpu_streaming_matches_reference() {
                             pipeline,
                         })
                         .map(|(mut out, _)| {
-                            // GPU folds return promoted f16 previews as f32.
                             if dt == D::F16 {
-                                out.f16_preview =
-                                    out.f32_preview.drain(..).map(half::f16::from_f32).collect();
+                                crate::query::gpu::restore_f16_preview(&mut out);
                             }
                             out
                         })
@@ -494,7 +492,7 @@ fn metal_reductions_match_reference() {
         let fx = raw(D::F32, &[5], &[5], &vals);
         let plan = fx.plan("");
         let want = scalar_expect(&vals, &all);
-        for kind in [K::Sum, K::Mean, K::Min, K::Max, K::Count, K::Var, K::Std] {
+        for kind in [K::Sum, K::Mean, K::Min, K::Max] {
             let res = try_streaming_f32_fold(StreamingFoldRequest {
                 backend: StreamingGpuBackend::Metal,
                 used: "metal",
@@ -526,7 +524,12 @@ fn metal_reductions_match_reference() {
         let ex = public(&fx, r#","sum":[],"execution":{"device":"metal"}"#);
         assert_eq!(ex.device_used, Some("metal"));
         assert_eq!(ex.operation_sum, Some(fx.vals.iter().sum()));
-        let got: Vec<f64> = ex.f32_preview.iter().map(|&v| f64::from(v)).collect();
+        let got: Vec<f64> = if dt == D::F16 {
+            assert!(ex.f32_preview.is_empty());
+            ex.f16_preview.iter().map(|&v| f64::from(v)).collect()
+        } else {
+            ex.f32_preview.iter().map(|&v| f64::from(v)).collect()
+        };
         assert_eq!(got, head(&fx.vals));
     }
 }

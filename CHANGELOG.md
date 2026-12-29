@@ -18,6 +18,9 @@
 
 ### Fixed
 
+- `count`, `var`, and `std` with a GPU `device` now run on the CPU path and report `device_used: cpu` with `gpu_unsupported_op`. They were computed on the host but reported as GPU reductions.
+- GPU reductions on `f16` data return previews in `f16_preview`, matching the CPU path.
+
 - Pipelined GPU streaming no longer copies the whole file into memory (THI-915).
 - The CUDA memory check now uses free device memory. It used total memory.
 - CUDA reductions upload their input once. A failed device allocation or missing CUDA libraries now fall back to the CPU, where they used to panic.

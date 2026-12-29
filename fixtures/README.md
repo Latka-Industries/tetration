@@ -113,7 +113,7 @@ Sequential per **tier**, then wipe the whole **format** tree before the next for
 | Tier      | ~size    | Typical result                                                                                                                                                        |
 | --------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **small** | 512 MiB  | In-core CPU/GPU smoke; catches dumb regressions without a multi-hour run.                                                                                             |
-| **large** | 6.7 GiB  | `metal` or `cuda` when built with GPU features and host-RAM gate allows — GPU does sum/mean/min/max; **var/std use host SIMD** after materialize.                     |
+| **large** | 6.7 GiB  | `metal` or `cuda` when built with GPU features and host-RAM gate allows — GPU does sum/mean/min/max; var/std run on the CPU.                     |
 | **extra** | 20 GiB   | Usually **CPU** or **streaming GPU** (dense path blocked by host-RAM gate) — ~2 s/op with CPU streaming; GPU may route via per-chunk streaming when features enabled. |
 
 For CPU-only timing comparisons, use **`mise run bench:cpu`**. GPU backends are optional crate features; default `cargo build` does not link Metal/CUDA.

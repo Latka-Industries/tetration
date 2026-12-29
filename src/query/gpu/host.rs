@@ -25,12 +25,6 @@ pub(crate) trait GpuScalarReduce {
         vals: &[f32],
         kind: ReductionKind,
     ) -> Result<ScalarReductionResult, &'static str> {
-        if matches!(
-            kind,
-            ReductionKind::Count | ReductionKind::Var | ReductionKind::Std
-        ) {
-            return self.reduce_f32_scalar(vals, kind);
-        }
         if vals.iter().fold(true, |ok, v| ok & v.is_finite()) {
             let out = self.reduce_f32_scalar(vals, kind)?;
             if out.sum_scalar.is_none_or(f64::is_finite) {
