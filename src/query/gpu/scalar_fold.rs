@@ -37,7 +37,7 @@ use crate::query::materialize::{self, parallel};
 ))]
 use crate::query::types::{ReadPlan, TetError};
 
-#[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
+#[cfg(feature = "tetration-gpu")]
 use super::host::CudaDevice;
 #[cfg(any(
     feature = "tetration-gpu",
@@ -57,7 +57,7 @@ use super::host::RocmDevice;
 ))]
 use super::streaming_fold::{StreamingFoldRequest, StreamingGpuBackend, try_streaming_f32_fold};
 
-#[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
+#[cfg(feature = "tetration-gpu")]
 pub(crate) fn try_scalar_f32_fold_cuda(
     mmap: &[u8],
     plan: &ReadPlan,
@@ -154,6 +154,8 @@ pub(crate) fn try_scalar_f32_fold_rocm(
         );
     }
     let device_index = route.cuda_device.unwrap_or(0);
+    // Streaming would quietly reduce on the host if the device were missing.
+    super::rocm::vram_check(device_index, 0)?;
     let n = plan.logical_element_count;
     let logical_bytes = u64::try_from(n.checked_mul(4).ok_or("gpu_logical_bytes_overflow")?)
         .map_err(|_| "gpu_logical_bytes_overflow")?;

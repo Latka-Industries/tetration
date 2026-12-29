@@ -52,6 +52,9 @@ pub(crate) fn try_multi_driver_fold(
     route: DeviceRoute,
     f16_input: bool,
 ) -> Result<(FoldPlanOutcome, DeviceRoute), &'static str> {
+    // Streaming would quietly reduce on the host if the device were missing.
+    #[cfg(feature = "tetration-rocm")]
+    rocm::vram_check(0, 0)?;
     let n_devices = visible_driver_device_count();
     // Var/std run on the host and have no mergeable scalar partial.
     if n_devices <= 1 || matches!(kind, ReductionKind::Var | ReductionKind::Std) {

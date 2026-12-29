@@ -104,6 +104,12 @@ jobs:
           TETRATION_S3_REQUIRED: ${{ runner.os == 'Linux' && '1' || '' }}
         run: cargo test --features ${{ steps.cargo_features.outputs.value }} --verbose
 
+      - name: ROCm backend (no GPU required)
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy --features tetration-rocm -- -D warnings
+          cargo test --lib --features tetration-rocm -- rocm device gpu_streaming
+
       - name: FFI tests (Phase 11)
         run: cargo test --lib --features ${{ steps.cargo_features.outputs.value }},tetration-ffi ffi --verbose
 

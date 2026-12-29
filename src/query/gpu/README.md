@@ -7,7 +7,7 @@ Experimental GPU path for **tier-A/B scalar `f32`** (and **`f16`** on device) wh
 | Feature           | Backend                                       |
 | ----------------- | --------------------------------------------- |
 | `tetration-gpu`   | CUDA (`cuda`, `cuda:multi`, `auto` on NVIDIA) |
-| `tetration-rocm`  | HIP via cudarc (`rocm`, `rocm:multi`)         |
+| `tetration-rocm`  | Native HIP (`rocm`, `auto` on AMD Linux)      |
 | `tetration-metal` | Metal on macOS (`metal`, `auto`)              |
 
 Do **not** enable `tetration-gpu` and `tetration-rocm` together.
@@ -20,8 +20,19 @@ Do **not** enable `tetration-gpu` and `tetration-rocm` together.
 | `streaming_fold.rs` | Chunk stream to device when host RAM insufficient |
 | `multi.rs`          | Shard chunks across multiple GPUs                 |
 | `cuda.rs`           | NVIDIA driver / NVRTC                             |
-| `rocm.rs`           | AMD HIP                                           |
+| `rocm.rs`           | AMD HIP runtime / HIPRTC                          |
+| `kernels.rs`        | Kernel source shared by CUDA and ROCm             |
 | `metal.rs`          | Apple GPU                                         |
+
+## ROCm
+
+`rocm.rs` loads `libamdhip64` and `libhiprtc` at run time, so building needs no ROCm install. If either library or the requested device is missing, queries fall back to the CPU with `gpu_runtime_error`. Only one device is used: `rocm:multi` runs the streaming path on device 0.
+
+CI builds this backend and tests the fallback. On a machine with an AMD GPU, run the hardware test:
+
+```bash
+cargo test --lib --features tetration-rocm rocm_reductions -- --ignored
+```
 
 ## Routing
 

@@ -1,0 +1,180 @@
+//! ROCm backend checks. The hardware test is opt-in:
+//! `cargo test --lib --features tetration-rocm rocm_reductions -- --ignored`.
+
+use super::*;
+use crate::query::gpu::streaming_fold::{
+    StreamingFoldRequest, StreamingFoldSubsetRequest, StreamingGpuBackend,
+    streaming_fold_chunk_subset,
+};
+use crate::query::gpu::try_scalar_gpu_fold;
+use crate::query::{DeviceRoute, ExecutionDeviceHint, QueryExecutionPreview};
+
+const GPU_OPS: [(K, &str); 7] = [
+    (K::Sum, "sum"),
+    (K::Mean, "mean"),
+    (K::Min, "min"),
+    (K::Max, "max"),
+    (K::Count, "count"),
+    (K::Var, "var"),
+    (K::Std, "std"),
+];
+
+fn fixture(dt: D, shape: &[usize], chunk: &[usize], vals: &[f64]) -> Fixture {
+    let vals = vals
+        .iter()
+        .map(|&v| match dt {
+            D::F16 => f64::from(half::f16::from_f64(v)),
+            _ => f64::from(v as f32),
+        })
+        .collect();
+    Fixture::with_values(
+        dt,
+        Data::Small,
+        shape,
+        chunk,
+        CHUNK_PAYLOAD_CODEC_V1.raw,
+        vals,
+    )
+}
+
+fn query(fx: &Fixture, op: &str, device: &str) -> QueryExecutionPreview {
+    let q = format!(r#"{{"dataset":"a","{op}":[],"execution":{{"device":"{device}"}}}}"#);
+    let doc = parse_query_json(&q).unwrap();
+    plan_query_with_tet_mmap(&doc, fx.path.to_str(), &fx.bytes, Some(PREVIEW))
+        .unwrap()
+        .execution
+        .unwrap()
+}
+
+fn route(index: usize) -> DeviceRoute {
+    DeviceRoute {
+        requested: Some(ExecutionDeviceHint::Rocm(index)),
+        used: "rocm",
+        gpu_reduce: true,
+        cuda_device: Some(index),
+        ..DeviceRoute::cpu_only()
+    }
+}
+
+/// Without HIP (as in CI) every ROCm route falls back. With HIP, an invalid index does.
+#[test]
+fn rocm_falls_back_to_cpu_without_a_device() {
+    let fx = fixture(
+        D::F32,
+        &[8],
+        &[4],
+        &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+    );
+    let plan = fx.plan("");
+    let missing = try_scalar_gpu_fold(&fx.bytes, &plan, 0, K::Sum, route(0), D::F32).is_err();
+    let mut devices = vec!["rocm:4096"];
+    if missing {
+        devices.extend(["rocm", "rocm:multi"]);
+    }
+    for device in devices {
+        for op in ["sum", "count", "var"] {
+            let ex = query(&fx, op, device);
+            assert_eq!(ex.device_used, Some("cpu"), "{device} {op}");
+            assert_eq!(
+                ex.device_fallback_reason.as_deref(),
+                Some("gpu_runtime_error"),
+                "{device} {op}"
+            );
+            assert_eq!(ex.device_gpu_reduce, Some(false));
+            if op == "sum" {
+                assert_eq!(ex.operation_sum, Some(36.0));
+            }
+        }
+    }
+}
+
+fn check(fx: &Fixture, label: &str) {
+    let plan = fx.plan("");
+    let want = scalar_expect(&fx.vals, &all);
+    for (kind, name) in GPU_OPS {
+        let expected = [reference(kind, &want.cells[0])];
+        let dense = try_scalar_gpu_fold(&fx.bytes, &plan, PREVIEW, kind, route(0), fx.dt);
+        let stream = |pipeline| {
+            streaming_fold_chunk_subset(StreamingFoldSubsetRequest {
+                fold: StreamingFoldRequest {
+                    backend: StreamingGpuBackend::Rocm(0),
+                    used: "rocm",
+                    cuda_device: Some(0),
+                    mmap: &fx.bytes,
+                    plan: &plan,
+                    max_preview: PREVIEW,
+                    kind,
+                    route: route(0),
+                    f16_input: fx.dt == D::F16,
+                },
+                chunk_indices: None,
+                pipeline,
+            })
+        };
+        for (path, res) in [
+            ("dense", dense),
+            ("stream", stream(false)),
+            ("pipelined", stream(true)),
+        ] {
+            let ctx = format!("{} {label} {name} {path}", fx.dt.wire_label());
+            let (out, used) = res.unwrap_or_else(|e| panic!("{ctx}: {e}"));
+            assert_eq!(used.used, "rocm", "{ctx}");
+            let got = actual(kind, &out.operation, true).unwrap();
+            assert!(
+                same(&got, &expected, 1e-5),
+                "{ctx}: {got:?} != {expected:?}"
+            );
+            // GPU folds return promoted f16 previews as f32.
+            assert!(same(&preview(D::F32, &out), &head(&fx.vals), 0.0), "{ctx}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs an AMD GPU with ROCm"]
+fn rocm_reductions_match_reference() {
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+    let cases: [(&str, [f64; 6]); 8] = [
+        ("finite", [1.0, -2.0, 3.5, 8.0, 0.5, 4.0]),
+        ("mixed nan", [1.0, nan, 3.0, 2.0, 4.0, 6.0]),
+        ("all nan", [nan; 6]),
+        ("all +inf", [inf; 6]),
+        ("all -inf", [-inf; 6]),
+        ("mixed inf", [1.0, inf, 2.0, 3.0, 4.0, 5.0]),
+        ("opposite inf", [inf, -inf, 2.0, 3.0, 4.0, 5.0]),
+        ("large", [3e38, 3e38, 3e38, 1.0, 2.0, 3.0]),
+    ];
+    for dt in [D::F32, D::F16] {
+        for (label, vals) in &cases {
+            let mut vals = *vals;
+            // Keep the overflow case finite in f16; it cannot overflow f32.
+            if dt == D::F16 && *label == "large" {
+                vals[..3].fill(60000.0);
+            }
+            for chunk in [6, 2, 4] {
+                check(&fixture(dt, &[6], &[chunk], &vals), label);
+            }
+        }
+        check(&fixture(dt, &[1], &[1], &[-7.5]), "single");
+
+        // More than 256 blocks' worth of elements forces several passes and striding.
+        let big = generate(dt, Data::Small, 600 * 500);
+        for chunk in [[600, 500], [256, 192]] {
+            check(&fixture(dt, &[600, 500], &chunk, &big), "large grid");
+        }
+
+        let fx = fixture(dt, &[5, 7], &[3, 4], &generate(dt, Data::Small, 35));
+        for (device, used) in [("rocm", "rocm"), ("rocm:multi", "rocm:multi")] {
+            let ex = query(&fx, "sum", device);
+            assert_eq!(
+                ex.device_used,
+                Some(used),
+                "{:?}",
+                ex.device_fallback_reason
+            );
+            assert_eq!(ex.device_fallback_reason, None);
+            assert_eq!(ex.device_gpu_reduce, Some(true));
+            assert_eq!(ex.operation_sum, query(&fx, "sum", "cpu").operation_sum);
+        }
+    }
+}

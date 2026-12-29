@@ -39,7 +39,7 @@ tetration-cli = [
 # Phase 10b: CUDA scalar f32 reductions (Linux/Windows + NVIDIA).
 tetration-gpu = ["dep:cudarc"]
 # Phase 10d: ROCm / HIP scalar f32 reductions (Linux + AMD; do not enable with `tetration-gpu`).
-tetration-rocm = ["dep:cudarc"]
+tetration-rocm = ["dep:libloading"]
 # Phase 10c: Metal scalar f32 reductions (macOS + Apple GPU; build on macOS only).
 tetration-metal = ["dep:metal"]
 # Parquet import. Off by default: the Arrow reader is a large dependency.
@@ -99,6 +99,8 @@ cudarc = { version = "0.19.7", optional = true, default-features = false, featur
   "fallback-dynamic-loading",
   "cuda-12080",
 ] }
+# Loads the HIP runtime and HIPRTC at run time, so `tetration-rocm` builds without ROCm.
+libloading = { version = "0.9", optional = true }
 sha2 = "0.10"
 zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 csv = { version = "1.4.0", default-features = false }

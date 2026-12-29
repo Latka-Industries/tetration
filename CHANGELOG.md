@@ -36,6 +36,7 @@
 - `median`, `quantile`, and `histogram` use only the cells a filter keeps, including on integer datasets without a fill value.
 - `median`, `quantile`, `histogram`, `covariance`, and `correlation` now work on `f16`, `u32`, and `u64`.
 - GPU reductions include chunks that fell back to the CPU, follow the CPU rules for NaN and infinity, and return previews in row-major order. Multi-GPU `var` / `std` no longer panic.
+- `tetration-rocm` now runs on AMD GPUs through native HIP. It used to look for NVIDIA's CUDA libraries and crash. Without ROCm, queries fall back to the CPU. `rocm:multi` uses a single device for now (THI-925).
 - `transform` with an `execution.device` hint no longer panics.
 - Multiprocess distributed reads keep NaN and infinite values and apply `filter` / `label_filter`. Sharded folds refuse per-axis, `group_by`, and `window` reductions, which they had computed as one scalar, and resolve `null_count` fill from the dataset.
 - `nan_mean`, `nan_std`, `nan_count`, `inf_count`, and `null_count` now return correct results on the per-axis and windowed fold paths, and on the `f64`, `f16`, and integer scalar fold paths that previously returned NaN or 0.

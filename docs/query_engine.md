@@ -126,7 +126,7 @@ See also [`docs/roadmap.md`](roadmap.md) Phase 12 and [`docs/writer_protocol_v2.
 2. **GPU path (when routed)** — tier-A/B **`f32`** or **`f16`** (promoted to **`f32`** per chunk on device):
    - **Dense:** host **`f32`** materialize when the host-RAM gate allows, then block-reduce on device for **`sum`**, **`mean`**, **`min`**, **`max`**, **`count`** (`tetration-metal` / `tetration-gpu` / `tetration-rocm`).
    - **Streaming:** per-chunk decode + device partials + host merge ([`streaming_fold.rs`](../src/query/gpu/streaming_fold.rs)) when a full dense buffer does not fit; optional decode∥GPU pipeline when `chunk_count > 1`.
-   - **Multi-GPU:** `cuda:multi` / `rocm:multi` shard chunks across visible devices ([`multi.rs`](../src/query/gpu/multi.rs)).
+   - **Multi-GPU:** `cuda:multi` shards chunks across visible devices ([`multi.rs`](../src/query/gpu/multi.rs)). `rocm:multi` currently runs the streaming path on device 0.
    - **Host (`f64` SIMD):** population **`var`** / **`std`** (`ddof = 0`) — per-chunk on the streaming path; dense path uses host SIMD after materialize (GPU f32 sumsq was numerically wrong at ~10⁹ elements).
 3. **CPU streaming** — parallel chunk fold or out-of-core linear scan when GPU is not selected or falls back.
 
@@ -137,10 +137,10 @@ Preview JSON / **`stats`**: `device_requested`, `device_used`, `device_fallback_
 | Token             | Behavior                                                                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cpu`             | Always host streaming fold.                                                                                                                             |
-| `auto`            | Metal on macOS when `tetration-metal` enabled, else CUDA device 0 when `tetration-gpu` enabled, else CPU. Skips GPU below **64 MiB** logical selection. |
+| `auto`            | Metal on macOS when `tetration-metal` enabled, else CUDA or ROCm device 0 when enabled, else CPU. Skips GPU below **64 MiB** logical selection. |
 | `metal`           | Apple GPU when feature enabled; else CPU + `gpu_feature_disabled`.                                                                                      |
 | `cuda` / `cuda:N` | NVIDIA GPU when feature enabled; else CPU + `gpu_feature_disabled`.                                                                                     |
-| `rocm` / `rocm:N` | ROCm build (`tetration-rocm`); same CUDA/NVRTC kernel path today.                                                                                       |
+| `rocm` / `rocm:N` | AMD GPU _N_ through native HIP when `tetration-rocm` is enabled; CPU + `gpu_runtime_error` if ROCm or the device is missing.                                                                                       |
 
 CLI **`--device`** overrides query JSON `execution.device` (needs **`-x`**).
 
@@ -159,7 +159,7 @@ Constants: [`GPU_HOST_MATERIALIZE_RAM_FRACTION`](../src/query/device.rs), [`GPU_
 
 | `device_fallback_reason`        | Meaning                                                                                                                                       |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gpu_feature_disabled`          | Requested GPU but crate not built with `tetration-metal` / `tetration-gpu`.                                                                   |
+| `gpu_feature_disabled`          | Requested GPU but crate not built with `tetration-metal` / `tetration-gpu` / `tetration-rocm`.                                                                   |
 | `gpu_host_materialize_exceeded` | Dense host buffer over budget; engine may still use **streaming GPU fold** when GPU features are enabled (not an automatic CPU-only refusal). |
 | `auto_below_size_threshold`     | `auto` and logical selection &lt; 64 MiB.                                                                                                     |
 | `gpu_unsupported_dtype`         | Not dense **`f32`**.                                                                                                                          |
@@ -174,8 +174,10 @@ Runtime GPU failures (VRAM, decode, kernel) fall back to CPU with reasons such a
 ```bash
 cargo build --release --features tetration-metal   # macOS only (Metal dep is target-gated)
 cargo build --release --features tetration-gpu     # Linux/Windows + NVIDIA
-# tetration-rocm — same CUDA/NVRTC path today; mutually exclusive with tetration-gpu
+cargo build --release --features tetration-rocm    # Linux + AMD; mutually exclusive with tetration-gpu
 ```
+
+`tetration-rocm` builds without ROCm installed. At run time it loads `libamdhip64` and `libhiprtc` from the library path, `$ROCM_PATH/lib`, or `/opt/rocm/lib`, and compiles the same kernels CUDA uses.
 
 Default crate features do **not** link GPU backends. CI uses platform feature sets (not `--all-features` on Linux/Windows) — see [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 
@@ -193,16 +195,17 @@ Use **`mise run bench:cpu`** for apples-to-apples CPU timing; **`bench:metal`** 
 | Token                            | Meaning                                                                      |
 | -------------------------------- | ---------------------------------------------------------------------------- |
 | `cpu`                            | Host streaming fold only.                                                    |
-| `auto`                           | Metal (macOS) or CUDA device 0 when features enabled; skips GPU &lt; 64 MiB. |
+| `auto`                           | Metal (macOS), CUDA, or ROCm device 0 when features enabled; skips GPU &lt; 64 MiB. |
 | `metal`                          | Apple GPU.                                                                   |
 | `cuda` / `cuda:N`                | NVIDIA GPU _N_.                                                              |
 | `cuda:multi`                     | Shard chunks across all visible CUDA devices (Rayon + merge).                |
-| `rocm` / `rocm:N` / `rocm:multi` | ROCm build (`tetration-rocm`); same kernel path as CUDA today.               |
+| `rocm` / `rocm:N` / `rocm:multi` | AMD GPU _N_ through HIP; `rocm:multi` uses device 0 for now.               |
 
 Execution preview: `device_gpu_pipeline`, `device_gpu_multi`.
 
 ### Not implemented (Phase 10)
 
+- Sharding across several AMD GPUs.
 - GPU tier-C ops, dtypes other than **`f32`** / **`f16`** (promoted to `f32` on device).
 - Meaningful speedup over CPU streaming on unified-memory Macs for full-tensor tier-A/B ops (current architecture).
 
@@ -215,7 +218,7 @@ Write (once)  →  seal .tet  →  N readers (mmap, independent queries)
                                     │
                     CPU: parallel chunk fold / linear scan (today)
                     GPU: dense or streaming per-chunk partials
-                         cuda:multi / rocm:multi shard across devices
+                         cuda:multi shards across devices
 ```
 
 | Milestone                  | What                                                                                           | Unlocks                                                         |
@@ -223,7 +226,7 @@ Write (once)  →  seal .tet  →  N readers (mmap, independent queries)
 | **A — read-many contract** | Document + test sealed-file concurrent readers                                                 | Many CPU workers / hosts on one `.tet` without format changes   |
 | **B — streaming GPU fold** | Per-chunk decode + device partials ([`streaming_fold.rs`](../src/query/gpu/streaming_fold.rs)) | Large `f32` tier-A/B without full-RAM `vec![f32; n]` — **done** |
 | **C — overlap I/O**        | Decode ∥ GPU pipeline in [`streaming_fold.rs`](../src/query/gpu/streaming_fold.rs)             | Throughput — **done**                                           |
-| **D — multi-GPU**          | `cuda:multi` / `rocm:multi` chunk shards ([`multi.rs`](../src/query/gpu/multi.rs))             | Machine-scale throughput — **done**                             |
+| **D — multi-GPU**          | `cuda:multi` chunk shards ([`multi.rs`](../src/query/gpu/multi.rs))             | Machine-scale throughput — **done**                             |
 
 **A** does not require GPU. **B–D** reuse the CPU fold merge algebra on the host.
 
