@@ -47,7 +47,7 @@ Readers mmap the sealed output; convert is **single-writer**, not read-while-wri
 | ----- | ------ |
 | **Sniff** | `.h5`, `.hdf5`, `.hdf`, `.he2`, `.he5`, or `\x89HDF\r\n\x1a\n` signature |
 | **Walk** | Recursive groups; unsupported datasets are **skipped** and listed on `ConvertReport.skipped` (CLI stderr). `--strict` fails instead of writing |
-| **Dtypes** | `f32`, `f64`, `u8` (incl. boolean), `i16`, `u16`, `i32`, `u32`, `i64`, `u64` |
+| **Dtypes** | `f32`, `f64`, `u8` (incl. boolean), `i8` → `i16`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64` |
 | **Skipped** | Scalars, 0-sized arrays, `f16`, strings, compounds, enums, opaque, VLEN, most exotic HDF5 types |
 | **CF** | Decode at import when attrs present; **requires `f32`/`f64` storage** for packed variables |
 | **Chunking** | HDF5 chunk shape when no CF packing; CF-packed vars → full-array chunk grid |
@@ -61,7 +61,7 @@ Readers mmap the sealed output; convert is **single-writer**, not read-while-wri
 | **Sniff** | `.nc`, `.netcdf`, `.nc4`, `.nc3`, `.cdf`, … or NetCDF-3 `CDF\x01` / `CDF\x02` magic |
 | **NetCDF-4** | Files stored in HDF5 — use a **NetCDF extension** so the NetCDF importer runs (signature-only sniff may pick HDF5) |
 | **Walk** | Groups + root-level variables; 0-D variables skipped |
-| **Dtypes** | `f32`, `f64`, `u8`/`i8`, `u16`, `i16`, `i32`, `i64` — **not** `u32`/`u64`/`f16` |
+| **Dtypes** | `f32`, `f64`, `u8`, `i8` → `i16`, `u16`, `i16`, `i32`, `i64` — **not** `u32`/`u64`/`f16` |
 | **CF** | Same decode rules as HDF5 |
 | **Chunking** | NetCDF chunking when present; CF-packed → full array |
 | **Metadata** | Variable attrs, dimension names, self-coordinate labels when discoverable |
@@ -74,7 +74,7 @@ Readers mmap the sealed output; convert is **single-writer**, not read-while-wri
 | **Walk** | `group` / `array` nodes; unsupported arrays skipped and listed (`--strict` fails the convert) |
 | **Dtypes** | Wire-aligned set: `float16`–`float64`, `uint8`–`uint64`, `int16`–`int64`, `bool`/`int8` → `u8` |
 | **Chunk grid** | `chunk_grid.name == "regular"` only |
-| **Codecs** | **`bytes`** (little-endian) or **`bytes` + `zstd`** on chunk files — other codec chains fail at read |
+| **Codecs** | **`bytes`** (little- or big-endian; big-endian is swapped to little-endian) or **`bytes` + `zstd`**. A chain without `bytes` is read as little-endian. Any other codec (`transpose`, `crc32c`, `gzip`, `blosc`, `sharding_indexed`, …), repeated or reordered codecs, and unknown `endian` values are skips (`--strict` fails) |
 | **CF** | Not applied (values stored as in Zarr) |
 | **Metadata** | Array `attributes` copied to footer attrs |
 
@@ -193,6 +193,7 @@ Scalars / 0-d NetCDF variables are recorded the same way.
 | NetCDF char / string variables | Not imported |
 | Categorical / labeled integers | Stored as integers; labels only if copied as attrs |
 | Booleans | `u8` (0/1) |
+| Signed 8-bit integers | Widened to `i16` for HDF5 / NetCDF. Zarr still copies the raw byte into `u8` |
 | Complex numbers | Not supported |
 | Ragged / jagged arrays | Not supported |
 
@@ -209,7 +210,7 @@ Scalars / 0-d NetCDF variables are recorded the same way.
 | Issue | Detail |
 | ----- | ------ |
 | **`.nc.gz` extension peel** | Sniff sees `.nc`, but file body is still gzip — open/decode **not** implemented |
-| **Zarr codecs** | Only raw `bytes` or `bytes`+`zstd`; Blosc, Gzip, Sharding, `transpose` codecs → read failure |
+| **Zarr codecs** | Only raw `bytes` or `bytes`+`zstd`; arrays using Blosc, Gzip, Sharding, `crc32c`, or `transpose` codecs are skipped |
 | **HDF5 filters** | Read via HDF5 library (filter plugins must be available); exotic filters may fail at source |
 | **Cloud objects** | Single-file `s3://bucket/object.ext` downloads the whole object to a temp file, then the existing importer. A Zarr v2 or v3 prefix is fetched one chunk at a time and matches a local-directory convert (`tetration-s3`, `TETRATION_S3_ENDPOINT`) |
 
@@ -318,7 +319,7 @@ Fixtures policy: [`fixtures/README.md`](../fixtures/README.md) — new formats g
 Use when validating **source → `.tet` → Zarr/HDF5/NetCDF → `.tet`** or comparing to source:
 
 1. **Dataset names** — same count and paths (slash groups)?
-2. **Shape / dtype** — wire tag matches expected promotion (e.g. bool → `u8`)?
+2. **Shape / dtype** — wire tag matches expected promotion (e.g. bool → `u8`, HDF5 / NetCDF `i8` → `i16`)?
 3. **Values** — spot-check reductions (`mean`, `nan_count`) on full array; CF-decoded NetCDF vs raw Zarr path differs by design
 4. **Chunk count** — may differ if source chunking was missing (full-array tiles in `.tet`)
 5. **Metadata** — `tet info --metadata` vs source attrs; spill if large

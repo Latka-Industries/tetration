@@ -35,6 +35,7 @@ mod cli_semantics;
 mod concurrent_query;
 mod conformance;
 mod convert;
+mod convert_regression;
 mod convert_s3;
 mod covariance;
 mod device;

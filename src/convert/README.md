@@ -31,13 +31,13 @@ Returns `ConvertReport` (dataset names, dims, `skipped` paths, history row, elap
 | ---------------------------- | ---------------------------------------------------------- |
 | `sniff.rs`                   | Extension peel (`.gz`, etc.) + file signature              |
 | `shared.rs`                  | `ImportPlan` — shape, chunk_shape, dtype, name per dataset |
-| `tile_io.rs`                 | Read one logical tile from source (hyperslab)              |
+| `tile_io.rs`                 | Read one logical tile from source (hyperslab); widens `i8` to `i16` |
 | `parallel.rs`                | Rayon workers with per-thread file handles                 |
 | `import_metadata.rs`         | Map source attrs → footer `metadata`                       |
 | `cf.rs`                      | CF conventions: `scale_factor`, `add_offset`, `_FillValue` |
 | `hdf5.rs` / `hdf5_shared.rs` | HDF5 traversal and dtype mapping                           |
 | `netcdf.rs`                  | NetCDF variables and dims                                  |
-| `zarr.rs`                    | Zarr v2/v3 metadata + chunk keys                           |
+| `zarr.rs`                    | Zarr v2/v3 metadata, codec checks, byte swap + chunk keys  |
 | `numpy.rs`                   | `.npy` / `.npz`                                     |
 | `csv.rs` / `category.rs`     | CSV/TSV columns + category codes                           |
 | `parquet.rs`                 | Parquet columns (feature-gated)                            |

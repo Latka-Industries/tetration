@@ -11,7 +11,7 @@
 | `query.rs`, `fold.rs`, `reduction.rs`, `covariance.rs`     | Query execution and aggregates          |
 | `reduction_matrix*.rs`                                     | Every reduction × dtype × fold path     |
 | `resolve_axes.rs`, `resolve_selection.rs`                  | Selection resolution                    |
-| `convert.rs`, `export.rs`                                  | Foreign format round trips              |
+| `convert.rs`, `convert_regression.rs`, `export.rs`         | Foreign format round trips              |
 | `verify.rs`, `verify_fixtures.rs`, `repair.rs`             | Health checks and repair                |
 | `cli_output.rs`, `cli_info.rs`, `cli_history.rs`           | CLI formatters                          |
 | `concurrent_query.rs`, `device.rs`, `fs_device.rs`         | Concurrency and device routing          |

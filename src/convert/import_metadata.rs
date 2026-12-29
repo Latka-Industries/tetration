@@ -440,7 +440,7 @@ pub(crate) fn netcdf_inline_coord_labels(var: &netcdf::Variable<'_>) -> Option<C
         NcVariableType::Int(netcdf::types::IntType::U16) => (0..n)
             .filter_map(|i| var.get_value::<u16, _>(i).ok().map(label_from_display))
             .collect(),
-        NcVariableType::Int(netcdf::types::IntType::I16) => (0..n)
+        NcVariableType::Int(netcdf::types::IntType::I8 | netcdf::types::IntType::I16) => (0..n)
             .filter_map(|i| var.get_value::<i16, _>(i).ok().map(label_from_display))
             .collect(),
         _ => return None,

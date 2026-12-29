@@ -209,7 +209,19 @@ pub(crate) fn read_netcdf_tile_le_into(
     }
     let ranges = tile_axis_ranges(spec);
     let slices = netcdf_axis_ranges(&ranges)?;
-    read_netcdf_raw_values_into(var, &slices, buf)?;
+    if spec.dtype == ElementDtype::I16
+        && var.vartype() == netcdf::types::NcVariableType::Int(netcdf::types::IntType::I8)
+    {
+        // Read the `i8` bytes into the front half, then widen back to front in place.
+        let count = buf.len() / 2;
+        read_netcdf_raw_values_into(var, &slices, &mut buf[..count])?;
+        for i in (0..count).rev() {
+            let wide = i16::from(i8::from_ne_bytes([buf[i]])).to_le_bytes();
+            buf[2 * i..2 * i + 2].copy_from_slice(&wide);
+        }
+    } else {
+        read_netcdf_raw_values_into(var, &slices, buf)?;
+    }
     if let Some(cf) = spec.cf {
         cf.apply_tile_le(spec.dtype, buf)?;
     }
