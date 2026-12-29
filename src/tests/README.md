@@ -9,6 +9,7 @@
 | `fixture.rs`, `query_fixtures.rs`, `small_tet_fixtures.rs` | Shared `.tet` bytes and query documents |
 | `catalog.rs`, `session.rs`, `metadata.rs`                  | Writers, readers, footer metadata       |
 | `query.rs`, `fold.rs`, `reduction.rs`, `covariance.rs`     | Query execution and aggregates          |
+| `query_wire.rs`                                            | Query wire round trips and validation   |
 | `reduction_matrix*.rs`                                     | Every reduction × dtype × fold path     |
 | `resolve_axes.rs`, `resolve_selection.rs`                  | Selection resolution                    |
 | `convert.rs`, `export.rs`                                  | Foreign format round trips              |

@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::super::types::{
     AlignSpec, ExecutionHints, GroupBySpec, LabelFilterSpec, Operation, OutputHint, OutputHints,
-    PipelineStep, QueryDocument, ValueFilter, ValuePredicate, WindowSpec, WriteHints, WriteTarget,
+    PipelineStep, QueryDocument, ValueFilter, ValuePredicate, WindowSpec, WriteHints,
 };
 
 pub(super) struct QueryDocumentWire<'a> {
@@ -146,14 +146,7 @@ where
     S: SerializeMap,
 {
     let mut obj = serde_json::Map::new();
-    if let Ok(idx) = window.axis.parse::<u64>() {
-        obj.insert("axis".to_owned(), serde_json::json!(idx));
-    } else {
-        obj.insert(
-            "axis".to_owned(),
-            serde_json::Value::String(window.axis.clone()),
-        );
-    }
+    obj.insert("axis".to_owned(), axis_token_value(&window.axis));
     obj.insert("size".to_owned(), serde_json::json!(window.size));
     obj.insert(
         "mode".to_owned(),
@@ -190,17 +183,7 @@ where
         "with".to_owned(),
         serde_json::Value::String(align.with.clone()),
     );
-    let axes: Vec<serde_json::Value> = align
-        .axes
-        .iter()
-        .map(|a| {
-            if let Ok(idx) = a.parse::<u64>() {
-                serde_json::json!(idx)
-            } else {
-                serde_json::Value::String(a.clone())
-            }
-        })
-        .collect();
+    let axes: Vec<serde_json::Value> = align.axes.iter().map(|a| axis_token_value(a)).collect();
     obj.insert("axes".to_owned(), serde_json::Value::Array(axes));
     map.serialize_entry("align", &serde_json::Value::Object(obj))?;
     Ok(())
@@ -220,16 +203,7 @@ where
                 "by".to_owned(),
                 serde_json::Value::String("labels".to_owned()),
             );
-            let axes_v: Vec<serde_json::Value> = axes
-                .iter()
-                .map(|a| {
-                    if let Ok(idx) = a.parse::<u64>() {
-                        serde_json::json!(idx)
-                    } else {
-                        serde_json::Value::String(a.clone())
-                    }
-                })
-                .collect();
+            let axes_v: Vec<serde_json::Value> = axes.iter().map(|a| axis_token_value(a)).collect();
             obj.insert("axes".to_owned(), serde_json::Value::Array(axes_v));
             map.serialize_entry("group_by", &serde_json::Value::Object(obj))?;
         }
@@ -293,9 +267,8 @@ fn serialize_write<S>(map: &mut S, write: &WriteHints) -> Result<(), S::Error>
 where
     S: SerializeMap,
 {
-    if write.path.is_none() && write.timestamp.is_none() && write.target == WriteTarget::Switch {
-        return Ok(());
-    }
+    // An explicit `switch` is kept: a pipeline step cannot be empty, and `write` without a
+    // transform or on a distributed fold is refused only when present.
     if write.path.is_none() && write.timestamp.is_none() {
         map.serialize_entry("write", write.target.as_wire_str())?;
         return Ok(());
@@ -319,7 +292,13 @@ fn serialize_axes_op<S>(map: &mut S, key: &str, axes: &[String]) -> Result<(), S
 where
     S: SerializeMap,
 {
-    map.serialize_entry(key, &AxisSpecWire::from_axes(axes))
+    match axes {
+        [one] => map.serialize_entry(key, &axis_token_value(one)),
+        _ => {
+            let values: Vec<Value> = axes.iter().map(|a| axis_token_value(a)).collect();
+            map.serialize_entry(key, &values)
+        }
+    }
 }
 
 fn serialize_operation<S>(map: &mut S, op: &Operation) -> Result<(), S::Error>
@@ -329,7 +308,7 @@ where
     match op {
         Operation::Quantile { axes, q } => {
             let wire = ParametricOpWire {
-                axes: AxisSpecWire::from_axes(axes),
+                axes,
                 extra: vec![("q", serde_json::json!(q))],
             };
             map.serialize_entry("quantile", &wire)?;
@@ -347,10 +326,7 @@ where
             if let Some(v) = max {
                 extra.push(("max", serde_json::json!(v)));
             }
-            let wire = ParametricOpWire {
-                axes: AxisSpecWire::from_axes(axes),
-                extra,
-            };
+            let wire = ParametricOpWire { axes, extra };
             map.serialize_entry("histogram", &wire)?;
         }
         Operation::NullCount { axes, fill } => {
@@ -358,15 +334,12 @@ where
             if let Some(v) = fill {
                 extra.push(("fill", serde_json::json!(v)));
             }
-            let wire = ParametricOpWire {
-                axes: AxisSpecWire::from_axes(axes),
-                extra,
-            };
+            let wire = ParametricOpWire { axes, extra };
             map.serialize_entry("null_count", &wire)?;
         }
         Operation::Transform { method, axes } => {
             let wire = ParametricOpWire {
-                axes: AxisSpecWire::from_axes(axes),
+                axes,
                 extra: vec![("method", serde_json::json!(method.as_str()))],
             };
             map.serialize_entry("transform", &wire)?;
@@ -397,53 +370,32 @@ where
     if let Some(dev) = ex.device {
         obj.insert("device".to_owned(), serde_json::json!(dev.to_token()));
     }
-    if !obj.is_empty() {
-        map.serialize_entry("execution", &obj)?;
-    }
+    map.serialize_entry("execution", &obj)?;
     Ok(())
 }
 
-struct AxisSpecWire {
-    axes: Vec<String>,
+/// Numeric index for a canonical decimal token; anything else stays a string so it parses
+/// back to the same token.
+fn axis_token_index(token: &str) -> Option<u64> {
+    token
+        .parse::<u64>()
+        .ok()
+        .filter(|idx| idx.to_string() == token)
 }
 
-impl AxisSpecWire {
-    fn from_axes(axes: &[String]) -> Self {
-        Self {
-            axes: axes.to_vec(),
-        }
+fn axis_token_value(token: &str) -> Value {
+    match axis_token_index(token) {
+        Some(idx) => Value::from(idx),
+        None => Value::String(token.to_owned()),
     }
 }
 
-impl Serialize for AxisSpecWire {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        if self.axes.is_empty() {
-            return serializer.collect_seq(std::iter::empty::<u8>());
-        }
-        if self.axes.len() == 1
-            && let Ok(idx) = self.axes[0].parse::<u64>()
-        {
-            return serializer.serialize_u64(idx);
-        }
-        let indices: Vec<u64> = self
-            .axes
-            .iter()
-            .map(|s| s.parse::<u64>())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(serde::ser::Error::custom)?;
-        serializer.collect_seq(indices.iter())
-    }
-}
-
-struct ParametricOpWire {
-    axes: AxisSpecWire,
+struct ParametricOpWire<'a> {
+    axes: &'a [String],
     extra: Vec<(&'static str, Value)>,
 }
 
-impl Serialize for ParametricOpWire {
+impl Serialize for ParametricOpWire<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
@@ -452,15 +404,12 @@ impl Serialize for ParametricOpWire {
         for (k, v) in &self.extra {
             map.serialize_entry(*k, v)?;
         }
-        if !self.axes.axes.is_empty() {
-            if self.axes.axes.len() == 1 {
-                if let Ok(idx) = self.axes.axes[0].parse::<u64>() {
-                    map.serialize_entry("axis", &idx)?;
-                } else {
-                    map.serialize_entry("axis", &self.axes.axes[0])?;
-                }
-            } else {
-                map.serialize_entry("axes", &self.axes)?;
+        match self.axes {
+            [] => {}
+            [one] => map.serialize_entry("axis", &axis_token_value(one))?,
+            many => {
+                let values: Vec<Value> = many.iter().map(|a| axis_token_value(a)).collect();
+                map.serialize_entry("axes", &values)?;
             }
         }
         map.end()
