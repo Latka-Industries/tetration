@@ -24,6 +24,7 @@
 cargo test
 cargo test query::          # query module tests
 cargo test --lib reduction_matrix  # every reduction across dtypes and fold paths
+cargo test --lib --features tetration-rocm rocm_reductions -- --ignored  # needs an AMD GPU
 cargo test --features tetration-ffi ffi  # FFI tests
 ```
 

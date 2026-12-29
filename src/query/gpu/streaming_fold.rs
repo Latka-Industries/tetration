@@ -14,7 +14,7 @@ use crate::query::fold::reduction::{ReductionKind, ScalarReductionResult, ValueA
 use crate::query::fold::{self, FoldPlanOutcome};
 use crate::query::types::{PlannedChunkIo, ReadPlan, TetError};
 
-#[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
+#[cfg(feature = "tetration-gpu")]
 use super::host::CudaDevice;
 #[cfg(all(feature = "tetration-metal", target_os = "macos"))]
 use super::host::MetalDevice;
@@ -23,8 +23,7 @@ use super::host::RocmDevice;
 use super::host::{GpuScalarReduce, host_partial};
 
 pub(crate) enum StreamingGpuBackend {
-    /// Shared cudarc path for `tetration-gpu` and the `cuda` route under `tetration-rocm`.
-    #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
+    #[cfg(feature = "tetration-gpu")]
     Cuda(usize),
     #[cfg(feature = "tetration-rocm")]
     Rocm(usize),
@@ -38,7 +37,7 @@ pub(crate) enum StreamingGpuBackend {
 impl StreamingGpuBackend {
     fn vram_check_chunk(&self, bytes: usize) -> Result<(), &'static str> {
         match self {
-            #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
+            #[cfg(feature = "tetration-gpu")]
             Self::Cuda(idx) => CudaDevice(*idx).vram_check(bytes),
             #[cfg(feature = "tetration-rocm")]
             Self::Rocm(idx) => RocmDevice(*idx).vram_check(bytes),
@@ -57,7 +56,7 @@ impl StreamingGpuBackend {
         kind: ReductionKind,
     ) -> Result<ScalarReductionResult, &'static str> {
         match self {
-            #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
+            #[cfg(feature = "tetration-gpu")]
             Self::Cuda(idx) => CudaDevice(*idx).reduce_guarded(vals, kind),
             #[cfg(feature = "tetration-rocm")]
             Self::Rocm(idx) => RocmDevice(*idx).reduce_guarded(vals, kind),

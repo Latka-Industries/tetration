@@ -53,12 +53,12 @@ pub(crate) fn host_partial(vals: &[f32], kind: ReductionKind) -> ScalarReduction
     value.finish_scalar(merge_kind).finalize_merged(kind)
 }
 
-/// CUDA or HIP device index (`tetration-gpu` / `tetration-rocm` share the cudarc path).
-#[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
+/// CUDA device index (`tetration-gpu`).
+#[cfg(feature = "tetration-gpu")]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CudaDevice(pub usize);
 
-#[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
+#[cfg(feature = "tetration-gpu")]
 impl GpuScalarReduce for CudaDevice {
     fn vram_check(&self, logical_bytes: usize) -> Result<(), &'static str> {
         super::cuda::vram_check(self.0, logical_bytes)
