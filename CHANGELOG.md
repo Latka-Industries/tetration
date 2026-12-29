@@ -4,6 +4,7 @@
 
 ### Added
 
+- Bench smoke timing history on GitHub Pages via `github-action-benchmark`; `bench-large` now also writes `chart.json` next to `report.json` (THI-896).
 - Manual CI bench smoke workflow (`.github/workflows/bench-smoke.yml`, `workflow_dispatch` only): Ubuntu small-tier CPU `bench-large` via `.github/scripts/bench-smoke.sh`, with downloadable `report.md` / `report.json` (THI-895). Large/extra benches stay local.
 
 ## [0.8.3] - 2026-10-25

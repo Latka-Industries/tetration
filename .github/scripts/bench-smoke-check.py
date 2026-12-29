@@ -14,6 +14,7 @@ RESULTS = pathlib.Path("fixtures/bench_results")
 LATEST_MD = RESULTS / "latest.md"
 REPORT_JSON = RESULTS / "runs" / RUN_ID / "report.json"
 REPORT_MD = RESULTS / "runs" / RUN_ID / "report.md"
+CHART_JSON = RESULTS / "runs" / RUN_ID / "chart.json"
 
 
 def main() -> int:
@@ -25,6 +26,8 @@ def main() -> int:
         errors.append(f"missing {REPORT_MD}")
     if not REPORT_JSON.is_file():
         errors.append(f"missing {REPORT_JSON}")
+    if not CHART_JSON.is_file():
+        errors.append(f"missing {CHART_JSON}")
     if LOG_PATH.is_file() and "spec verify failed" in LOG_PATH.read_text(encoding="utf-8"):
         errors.append(f"spec value check failed (see {LOG_PATH})")
 

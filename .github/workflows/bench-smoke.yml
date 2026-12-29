@@ -61,3 +61,57 @@ jobs:
             fixtures/bench_results/runs/bench-smoke/
             bench-smoke.log
           if-no-files-found: warn
+
+  # THI-896: append timings to the chart history on gh-pages.
+  # Only successful runs on main are recorded.
+  publish-chart:
+    name: publish chart
+    needs: small-tier
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: bench-smoke-chart
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - name: Checkout gh-pages
+        uses: actions/checkout@v6
+        with:
+          ref: gh-pages
+
+      - name: Download bench report
+        uses: actions/download-artifact@v7
+        with:
+          name: bench-smoke-${{ github.run_id }}
+          path: ${{ runner.temp }}/bench-smoke
+
+      # Staged here so the benchmark action commits the page with the data.
+      - name: Stage chart page
+        run: |
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          mkdir -p dev/bench
+          git show FETCH_HEAD:.github/bench-chart/index.html > dev/bench/index.html
+          git add dev/bench/index.html
+
+      - name: Update chart history
+        uses: benchmark-action/github-action-benchmark@v1.22.2
+        with:
+          name: Bench smoke (small tier, CPU)
+          tool: customSmallerIsBetter
+          output-file-path: ${{ runner.temp }}/bench-smoke/fixtures/bench_results/runs/bench-smoke/chart.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ github.sha }}
+          skip-fetch-gh-pages: true
+          # gh-pages is excluded from the "signed commits only" ruleset.
+          auto-push: true
+          fail-on-alert: false
+          comment-on-alert: false
+
+      # Commits made with GITHUB_TOKEN do not trigger a Pages build.
+      - name: Rebuild GitHub Pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api --method POST "repos/${GITHUB_REPOSITORY}/pages/builds" --silent

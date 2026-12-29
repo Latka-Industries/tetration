@@ -155,6 +155,7 @@ Results (gitignored):
 - `fixtures/bench_results/latest.md` — convenience copy of the last run
 - `fixtures/bench_results/runs/<git>_<timestamp>/report.md` — archived markdown
 - `fixtures/bench_results/runs/<git>_<timestamp>/report.json` — same run, machine-readable
+- `fixtures/bench_results/runs/<git>_<timestamp>/chart.json` — convert, `.tet`, and source timings in `github-action-benchmark` format
 
 ## CI / local smoke (THI-895)
 
@@ -164,7 +165,7 @@ Manual GitHub Actions job [`.github/workflows/bench-smoke.yml`](../.github/workf
 - Ubuntu + Rust 1.95 + Python 3.13
 - Workflow calls [`.github/scripts/bench-smoke.sh`](../.github/scripts/bench-smoke.sh)
 - That script runs `uv run --directory fixtures bench-large --tier small --ops default --tet-device cpu`
-- Uploads `latest.md`, `runs/bench-smoke/report.md`, `runs/bench-smoke/report.json`, and `bench-smoke.log`
+- Uploads `latest.md`, `runs/bench-smoke/report.md`, `runs/bench-smoke/report.json`, `runs/bench-smoke/chart.json`, and `bench-smoke.log`
 - Fails if generate, convert, query, or the spec value check fails
 - Does **not** fail on noisy timing; large (~6.7 GiB) and extra (~20 GiB) benches stay local (`mise bench:*`)
 
@@ -180,6 +181,17 @@ Workload contract (committed, no blobs): `fixtures/benchmark/spec.json` — seed
 Report header lists CPU, RAM, query/convert workers (`--jobs 0` = auto), and GPU. Convert `--jobs 0` resolves to host parallelism (capped at 64), same as `tet convert`.
 
 Peak disk per **extra_large** row ≈ **one** 20 GiB file (source or `.tet`, not both).
+
+### Timing history chart (THI-896)
+
+Charts: <https://latka-industries.github.io/tetration/dev/bench/>
+
+- Each successful run on `main` records convert, `.tet`, and source timings for every format and default op
+- The page shows the latest run as bars and the history as lines: convert time per format, median `.tet` time per op, and speedup (source time ÷ `.tet` time)
+- Edit the page in [`.github/bench-chart/index.html`](../.github/bench-chart/index.html); the next published run copies it to `gh-pages`
+- History lives in `dev/bench/data.js` on the `gh-pages` branch, which is excluded from the signed-commits ruleset
+- Runs from other branches and local runs are not recorded; the chart only grows when someone dispatches the workflow
+- Shared runners are noisy, so treat single spikes with caution. Hover a history point to see the runner CPU
 
 ## Regenerate
 

@@ -323,6 +323,37 @@ def _build_json_payload(
     }
 
 
+def _build_chart_payload(payload: dict) -> list[dict]:
+    """Timings in `github-action-benchmark` custom format (`customSmallerIsBetter`).
+
+    `.github/bench-chart/index.html` parses these names, so keep them in sync.
+    """
+    system = payload["system"]
+    extra = f"CPU: {system['cpu']} ({system['logical_cpus']} logical)"
+
+    def entry(row: dict, label: str, unit: str, value: float) -> dict:
+        return {
+            "name": f"{row['format']}/{row['tier']} {label}",
+            "unit": unit,
+            "value": round(value, 3),
+            "extra": extra,
+        }
+
+    # Rows that skipped convert (align/group_by on non-h5 formats) report 0.0.
+    chart = [
+        entry(row, "convert", "s", row["convert_s"])
+        for row in payload["convert"]
+        if row["convert_s"] > 0
+    ]
+    for op, op_rows in payload["operations"].items():
+        for row in op_rows:
+            if row["tet_s"] is not None:
+                chart.append(entry(row, op, "ms", row["tet_s"] * 1000))
+            if row["source_s"] is not None:
+                chart.append(entry(row, f"source {op}", "ms", row["source_s"] * 1000))
+    return chart
+
+
 def write_report(
     *,
     jobs: int,
@@ -356,27 +387,26 @@ def write_report(
     md_path = run_dir / "report.md"
     json_path = run_dir / "report.json"
     md_path.write_text(text, encoding="utf-8")
-    json_path.write_text(
-        json.dumps(
-            _build_json_payload(
-                run_id=run_id,
-                git_rev=git_rev,
-                jobs=jobs,
-                ops=ops,
-                skip_ops=skip_ops,
-                tet_device=tet_device,
-                rows=rows,
-            ),
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    chart_path = run_dir / "chart.json"
+    payload = _build_json_payload(
+        run_id=run_id,
+        git_rev=git_rev,
+        jobs=jobs,
+        ops=ops,
+        skip_ops=skip_ops,
+        tet_device=tet_device,
+        rows=rows,
+    )
+    json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    chart_path.write_text(
+        json.dumps(_build_chart_payload(payload), indent=2) + "\n", encoding="utf-8"
     )
     RESULTS_FILE.write_text(text, encoding="utf-8")
     _format_latest_markdown()
     text = RESULTS_FILE.read_text(encoding="utf-8")
     print(f"\nWrote {md_path}")
     print(f"Wrote {json_path}")
+    print(f"Wrote {chart_path}")
     print(f"Updated {RESULTS_FILE}")
     print(text)
     return run_dir
