@@ -9,6 +9,10 @@
 
 ### Fixed
 
+- `spill` output and statistics computed over the memory budget now mark chunks a filter skipped as NaN. They held 0, which changed `median`, `quantile`, and `histogram` results.
+- Filtered integer reads and spills fill skipped chunks with the dataset fill. They used to fail with "unset elements".
+- Previews attached to filtered reductions mask every rejected cell like a plain read does, so they no longer depend on chunk layout. Integer previews without a usable fill are unchanged.
+- `median` of an even number of equal infinities returns that infinity.
 - `mean`, `min`, `max`, `var`, and `std` return NaN when a filter keeps no cells. They previously returned 0.
 - A `selection` with labels and more axes than the dataset now returns an error. It used to panic.
 - `selection` labels, `label_filter`, label `group_by`, and secondary indexes no longer borrow coordinate labels that belong to another axis of the same length.

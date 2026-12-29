@@ -215,12 +215,11 @@ fn spill_transformed<T, F>(
     plan: &ReadPlan,
     path: &Path,
     byte_len: u64,
-    hole: T,
     warnings: &mut TransformWarnings,
     scatter: F,
 ) -> Result<u64, TetError>
 where
-    T: bytemuck::Pod + Copy,
+    T: bytemuck::Pod + crate::query::decode::chunk_decode::FloatScatter,
     F: Fn(&[u8], &ReadPlan, &mut [T], &mut TransformWarnings) -> Result<u64, TetError>,
 {
     let bag = RefCell::new(std::mem::take(warnings));
@@ -229,13 +228,7 @@ where
         plan,
         path,
         byte_len,
-        |mmap, plan, out| {
-            // Cells in chunks a filter skipped stay NaN, as in the RAM path.
-            if plan.is_filtered() {
-                out.fill(hole);
-            }
-            scatter(mmap, plan, out, &mut bag.borrow_mut())
-        },
+        |mmap, plan, out| scatter(mmap, plan, out, &mut bag.borrow_mut()),
         false,
     )?;
     *warnings = bag.into_inner();
@@ -261,7 +254,6 @@ pub(crate) fn transform_spill_f32_le(
         plan,
         path,
         byte_len,
-        f32::NAN,
         warnings,
         |mmap, plan, out, warnings| transform_scatter_fill_f32(mmap, plan, out, stats, warnings),
     )
@@ -286,7 +278,6 @@ pub(crate) fn transform_spill_f64_le(
         plan,
         path,
         byte_len,
-        f64::NAN,
         warnings,
         |mmap, plan, out, warnings| transform_scatter_fill_f64(mmap, plan, out, stats, warnings),
     )

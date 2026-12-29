@@ -4,6 +4,7 @@ use std::path::Path;
 
 use memmap2::{Mmap, MmapMut};
 
+use crate::query::decode::chunk_decode::FloatScatter;
 use crate::query::dispatch::accumulate_chunk_read_bytes;
 use crate::query::types::{ReadPlan, TetError};
 
@@ -121,7 +122,7 @@ pub(crate) fn spill_read_plan_pod_le_impl<T, F>(
     check_complete: bool,
 ) -> Result<u64, TetError>
 where
-    T: bytemuck::Pod + Copy,
+    T: bytemuck::Pod + FloatScatter,
     F: Fn(&[u8], &ReadPlan, &mut [T]) -> Result<u64, TetError>,
 {
     use std::fs::OpenOptions;
@@ -144,6 +145,10 @@ where
     };
     let out = bytemuck::cast_slice_mut(out_mmap.as_mut());
     validate_full_read_plan_buffer(plan, out.len())?;
+    // A fresh spill file is zeroed; cells in chunks a filter skipped stay NaN.
+    if plan.is_filtered() {
+        out.fill(T::filtered_mask());
+    }
     let total = scatter_fill(mmap, plan, out)?;
     if plan.cell_filter.is_none() && plan.label_eq.is_none() && check_complete {
         validate_plan_coverage(plan)?;

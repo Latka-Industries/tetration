@@ -32,4 +32,4 @@ pub(crate) use selection::{
 pub(crate) use types::{DecodePreviewBundle, LogicalF32Backing};
 
 pub(crate) use f32::{materialize_read_plan_f32_le_core, materialize_read_plan_f32_le_into_core};
-pub(crate) use validate::validate_read_plan_geometry;
+pub(crate) use validate::{covered_prefix, validate_read_plan_geometry};

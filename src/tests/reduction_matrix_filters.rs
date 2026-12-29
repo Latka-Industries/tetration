@@ -482,3 +482,113 @@ fn embedded_and_sharded_paths_resolve_axis_names() {
     .unwrap_err();
     assert!(err.to_string().contains("unknown dimension name"), "{err}");
 }
+
+fn exec_preview(dt: D, ex: &crate::query::QueryExecutionPreview) -> Vec<f64> {
+    macro_rules! p {
+        ($f:ident) => {
+            ex.$f.iter().map(|&x| x as f64).collect()
+        };
+    }
+    match dt {
+        D::F16 => ex.f16_preview.iter().map(|&x| f64::from(x)).collect(),
+        D::F32 => p!(f32_preview),
+        D::F64 => ex.f64_preview.clone(),
+        D::I16 => p!(i16_preview),
+        D::I32 => p!(i32_preview),
+        D::I64 => p!(i64_preview),
+        D::U8 => p!(u8_preview),
+        D::U16 => p!(u16_preview),
+        D::U32 => p!(u32_preview),
+        D::U64 => p!(u64_preview),
+    }
+}
+
+#[test]
+fn rejected_cells_are_masked_on_every_path() {
+    // `le 20` would accept 0, so a zero placeholder in a skipped chunk is caught.
+    let vals = [
+        30., 31., 32., 33., 2., 40., 4., 6., 8., 10., 12., 14., 50., 16., 18., 20.,
+    ];
+    for dt in DTYPES {
+        let mask = if dt.is_integer() { 99.0 } else { f64::NAN };
+        let want: Vec<f64> = vals
+            .iter()
+            .map(|&v| if v <= 20.0 { v } else { mask })
+            .collect();
+        let bytes: Vec<u8> = want.iter().flat_map(|&v| encode(dt, v)).collect();
+        for chunk in [[1, 4], [2, 2], [4, 4]] {
+            let p = Pkg::new(dt, &[4, 4], &chunk, &vals, Some("99"));
+            let mut ops = vec![
+                "",
+                r#","spill":"o.bin""#,
+                r#","sum":[]"#,
+                r#","arg_min":[],"execution":{"fold_parallel":true}"#,
+                r#","sum":[],"execution":{"fold_parallel":false}"#,
+                r#","median":[]"#,
+                r#","median":[],"execution":{"memory_budget_bytes":8}"#,
+                r#","window":{"axis":0,"size":2,"mode":"bins"},"sum":[]"#,
+                r#","window":{"axis":0,"size":2,"mode":"bins"},"sum":[],"execution":{"fold_parallel":true}"#,
+            ];
+            if dt != D::F16 {
+                ops.push(r#","sum":[1],"execution":{"fold_parallel":false}"#);
+                ops.push(r#","sum":[1],"execution":{"fold_parallel":true}"#);
+            }
+            for op in ops {
+                let q = format!(r#","filter":{{"le":20}}{op}"#);
+                let r = p.run(&q, 16);
+                if chunk == [1, 4] {
+                    assert!(r.read_plan.unwrap().zone_filter_skipped_chunks > 0);
+                }
+                let ex = r.execution.unwrap();
+                let got = exec_preview(dt, &ex);
+                assert!(
+                    same(&got, &want, 0.0),
+                    "{} {chunk:?} {q}: {got:?}",
+                    dt.wire_label()
+                );
+                if op.contains("median") {
+                    assert_eq!(ex.operation_median, Some(11.0), "{q}");
+                }
+                if op.contains("budget") && !dt.is_integer() {
+                    assert_eq!(ex.memory_strategy, Some("temp_spill_materialize"));
+                }
+                if op.contains("spill") && dt.is_integer() {
+                    assert_eq!(
+                        std::fs::read(p.path.with_file_name("o.bin")).unwrap(),
+                        bytes
+                    );
+                }
+            }
+            let strided = r#","selection":[{"start":1,"stop":4,"step":2},{"start":1,"stop":4,"step":2}],"filter":{"le":20},"sum":[]"#;
+            let got = exec_preview(dt, &p.run(strided, 3).execution.unwrap());
+            assert!(same(&got, &[mask, 6.0, 16.0], 0.0), "{got:?}");
+            let all = exec_preview(
+                dt,
+                &p.run(r#","filter":{"gt":1000}"#, 16).execution.unwrap(),
+            );
+            assert!(same(&all, &[mask; 16], 0.0), "{all:?}");
+        }
+    }
+    let p = Pkg::new(D::I32, &[4, 4], &[1, 4], &vals, None);
+    let err = try_run(&p, r#","filter":{"gt":1000},"spill":"o.bin""#).unwrap_err();
+    assert!(err.to_string().contains("requires a dataset fill"), "{err}");
+
+    let p = Pkg::new(D::F32, &[4, 4], &[1, 4], &vals, None);
+    let plan = p.run(r#","filter":{"le":20}"#, 1).read_plan.unwrap();
+    let mut dst = [7.0f32; 16];
+    crate::query::materialize_read_plan_f32_le_into(&p.bytes, &plan, None, &mut dst).unwrap();
+    assert!(dst[..4].iter().all(|v| v.is_nan()));
+}
+
+#[test]
+fn median_of_equal_infinities_is_infinite() {
+    for v in [f64::INFINITY, f64::NEG_INFINITY] {
+        let p = Pkg::new(D::F64, &[2], &[2], &[v, v], None);
+        for q in [
+            r#","median":[]"#,
+            r#","median":[],"execution":{"memory_budget_bytes":8}"#,
+        ] {
+            assert_eq!(p.run(q, 0).execution.unwrap().operation_median, Some(v));
+        }
+    }
+}

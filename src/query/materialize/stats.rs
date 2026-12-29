@@ -52,7 +52,12 @@ fn median_f64(values: &mut [f64]) -> f64 {
     let (below, &mut hi, _) = values.select_nth_unstable_by(mid, cmp);
     if n.is_multiple_of(2) {
         let lo = below.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        f64::midpoint(lo, hi)
+        // `midpoint` of two equal infinities is NaN.
+        if cmp(&lo, &hi).is_eq() {
+            hi
+        } else {
+            f64::midpoint(lo, hi)
+        }
     } else {
         hi
     }

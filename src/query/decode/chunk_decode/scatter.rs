@@ -7,7 +7,7 @@ use crate::query::types::{
 use super::elem::ChunkElem;
 use super::visit::visit_planned_chunk_elem;
 
-trait FloatScatter: ChunkElem {
+pub(crate) trait FloatScatter: Copy {
     fn to_f64(self) -> f64;
     fn filtered_mask() -> Self;
 }
@@ -39,7 +39,7 @@ impl FloatScatter for half::f16 {
     }
 }
 
-trait IntScatter: ChunkElem {
+pub(crate) trait IntScatter: Copy {
     fn to_f64(self) -> f64;
     fn from_fill(fill: f64) -> Result<Self, TetError>;
 }
@@ -140,7 +140,7 @@ fn scatter_chunk_into<E>(
     out: &mut [E],
 ) -> Result<u64, TetError>
 where
-    E: FloatScatter,
+    E: FloatScatter + ChunkElem,
 {
     visit_planned_chunk_elem::<E, _>(mmap, plan, c, |li, v| {
         if li < out.len() {
@@ -161,7 +161,7 @@ fn scatter_chunk_into_option<E>(
     out: &mut [Option<E>],
 ) -> Result<u64, TetError>
 where
-    E: IntScatter,
+    E: IntScatter + ChunkElem,
 {
     let mask = if plan.cell_filter.is_some() || plan.label_eq.is_some() {
         Some(integer_filter_mask_for_plan::<E>(plan)?)
@@ -179,7 +179,7 @@ where
     })
 }
 
-fn integer_filter_mask_for_plan<E: IntScatter>(plan: &ReadPlan) -> Result<E, TetError> {
+pub(crate) fn integer_filter_mask_for_plan<E: IntScatter>(plan: &ReadPlan) -> Result<E, TetError> {
     if let Some(pred) = plan.cell_filter {
         return integer_filter_mask(pred);
     }
@@ -277,4 +277,35 @@ pub(crate) fn scatter_chunk_into_plan_f16(
     out: &mut [half::f16],
 ) -> Result<u64, TetError> {
     scatter_chunk_into::<half::f16>(mmap, plan, c, out)
+}
+
+/// Mask rejected cells of a filtered fold preview the way a dense read does.
+/// `covered` marks cells that some planned chunk supplied.
+pub(crate) fn mask_float_preview<E: FloatScatter>(
+    plan: &ReadPlan,
+    covered: &[bool],
+    preview: &mut [E],
+) {
+    for (li, v) in preview.iter_mut().enumerate() {
+        if !covered[li] || !fold_keeps_element(plan, li, v.to_f64()) {
+            *v = E::filtered_mask();
+        }
+    }
+}
+
+/// Integer form of [`mask_float_preview`]. Folds accept datasets without a usable
+/// fill, so those previews are left as decoded.
+pub(crate) fn mask_int_preview<E: IntScatter>(
+    plan: &ReadPlan,
+    covered: &[bool],
+    preview: &mut [E],
+) {
+    let Ok(mask) = integer_filter_mask_for_plan::<E>(plan) else {
+        return;
+    };
+    for (li, v) in preview.iter_mut().enumerate() {
+        if !covered[li] || !fold_keeps_element(plan, li, v.to_f64()) {
+            *v = mask;
+        }
+    }
 }

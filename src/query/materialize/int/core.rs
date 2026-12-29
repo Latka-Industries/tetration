@@ -4,6 +4,7 @@ use std::path::Path;
 
 use memmap2::MmapMut;
 
+use crate::query::decode::chunk_decode::{IntScatter, integer_filter_mask_for_plan};
 use crate::query::types::{ReadPlan, TetError};
 
 use super::super::validate::validate_full_read_plan_buffer;
@@ -17,7 +18,16 @@ fn check_materialized_complete_option<T>(out: &[Option<T>]) -> Result<(), TetErr
     Ok(())
 }
 
-pub(crate) fn finalize_option<T: Copy + Default>(out: Vec<Option<T>>) -> Result<Vec<T>, TetError> {
+/// Cells in chunks a filter skipped start as the dataset fill.
+fn initial_slot<T: IntScatter>(plan: &ReadPlan) -> Result<Option<T>, TetError> {
+    if plan.is_filtered() {
+        integer_filter_mask_for_plan(plan).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+fn finalize_option<T: Copy + Default>(out: Vec<Option<T>>) -> Result<Vec<T>, TetError> {
     check_materialized_complete_option(&out)?;
     Ok(out.into_iter().map(Option::unwrap_or_default).collect())
 }
@@ -29,7 +39,7 @@ pub(crate) fn materialize_read_plan_int_le_core<T, F>(
     scatter_fill: F,
 ) -> Result<(Vec<T>, bool, u64), TetError>
 where
-    T: Copy + Default,
+    T: IntScatter + Default,
     F: Fn(&[u8], &ReadPlan, &mut [Option<T>]) -> Result<u64, TetError>,
 {
     if matches!(max_elements, Some(0)) {
@@ -41,7 +51,7 @@ where
         Some(c) if c < n => (c, true),
         _ => (n, max_elements.is_some_and(|m| m < n)),
     };
-    let mut out = vec![None; buf_len];
+    let mut out = vec![initial_slot(plan)?; buf_len];
     let total_bytes_read_from_disk = scatter_fill(mmap, plan, &mut out)?;
     let vec = finalize_option(out)?;
     Ok((vec, truncated, total_bytes_read_from_disk))
@@ -55,11 +65,13 @@ pub(crate) fn spill_read_plan_int_le_impl<T, F>(
     scatter: F,
 ) -> Result<u64, TetError>
 where
-    T: bytemuck::Pod + Copy + Default,
+    T: bytemuck::Pod + IntScatter + Default,
     F: Fn(&[u8], &ReadPlan, &mut [Option<T>]) -> Result<u64, TetError>,
 {
     use std::fs::OpenOptions;
     use std::io::Write;
+
+    let slot0 = initial_slot(plan)?;
 
     let mut file = OpenOptions::new()
         .read(true)
@@ -78,7 +90,7 @@ where
     };
     let out: &mut [T] = bytemuck::cast_slice_mut(out_mmap.as_mut());
     validate_full_read_plan_buffer(plan, out.len())?;
-    let mut slot = vec![None; out.len()];
+    let mut slot = vec![slot0; out.len()];
     let total = scatter(mmap, plan, &mut slot)?;
     out.copy_from_slice(bytemuck::cast_slice(&finalize_option(slot)?));
     out_mmap

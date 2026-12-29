@@ -78,3 +78,24 @@ pub(crate) fn validate_plan_coverage(plan: &ReadPlan) -> Result<(), TetError> {
     }
     Ok(())
 }
+
+/// For each of the first `len` logical cells, whether a planned chunk covers it.
+pub(crate) fn covered_prefix(plan: &ReadPlan, len: usize) -> Result<Vec<bool>, TetError> {
+    validate_read_plan_geometry(plan, len)?;
+    let planned: std::collections::HashSet<&[u64]> =
+        plan.chunks.iter().map(|c| &c.chunk_index[..]).collect();
+    let ndim = plan.dataset_shape.len();
+    let mut chunk = vec![0u64; ndim];
+    let mut covered = Vec::with_capacity(len);
+    for li in 0..len {
+        let mut rem = li as u64;
+        for d in (0..ndim).rev() {
+            let extent = plan.logical_selection_shape[d].max(1);
+            let g = plan.selection_box_start[d] + (rem % extent) * plan.selection_step[d].max(1);
+            chunk[d] = g / plan.chunk_shape[d].max(1);
+            rem /= extent;
+        }
+        covered.push(planned.contains(&chunk[..]));
+    }
+    Ok(covered)
+}

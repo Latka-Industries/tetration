@@ -30,6 +30,41 @@ pub(crate) struct FoldPlanOutcome {
     pub operation: OperationPreviewFields,
 }
 
+impl FoldPlanOutcome {
+    /// Make a filtered preview independent of which chunks the planner skipped.
+    pub(crate) fn mask_filtered_preview(
+        &mut self,
+        plan: &crate::query::types::ReadPlan,
+    ) -> Result<(), TetError> {
+        use crate::query::decode::chunk_decode::{mask_float_preview, mask_int_preview};
+        if !plan.is_filtered() {
+            return Ok(());
+        }
+        macro_rules! mask {
+            ($($f:ident => $m:ident),*) => {$(
+                if !self.$f.is_empty() {
+                    let covered =
+                        crate::query::materialize::covered_prefix(plan, self.$f.len())?;
+                    $m(plan, &covered, &mut self.$f);
+                }
+            )*};
+        }
+        mask!(
+            f32_preview => mask_float_preview,
+            f64_preview => mask_float_preview,
+            f16_preview => mask_float_preview,
+            i32_preview => mask_int_preview,
+            i64_preview => mask_int_preview,
+            u8_preview => mask_int_preview,
+            u16_preview => mask_int_preview,
+            i16_preview => mask_int_preview,
+            u32_preview => mask_int_preview,
+            u64_preview => mask_int_preview
+        );
+        Ok(())
+    }
+}
+
 /// Active preview buffer for a fold result (one dtype per outcome).
 pub(crate) enum FoldPreviewBuffer {
     F32(Vec<f32>),

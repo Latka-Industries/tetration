@@ -61,6 +61,9 @@ pub(crate) fn materialize_read_plan_f32_le_into_core(
         dst[..want_write].copy_from_slice(&tmp);
         bytes
     } else {
+        if plan.is_filtered() {
+            dst[..n].fill(f32::NAN);
+        }
         let bytes = scatter_fill(mmap, plan, &mut dst[..n])?;
         if plan.cell_filter.is_none() && plan.label_eq.is_none() {
             validate_plan_coverage(plan)?;
