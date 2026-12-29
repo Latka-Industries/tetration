@@ -102,7 +102,7 @@ Legacy ids **`cf_lite_v1`**, **`v1.cf_lite`**, and **`climate_v1`** mean the sam
 
 - Export / notebook helpers **may** look up `standard_name` / `units` for labels.
 - Kelvin→°C display convert belongs in policy (`scale` / `offset`), never as an in-crate fold rewrite.
-- Convert-time CF decode (`scale_factor` / `add_offset` / `_FillValue` at **import**) is separate from this profile — it changes stored bytes at convert, not at query via profile.
+- Convert-time CF decode (`scale_factor` / `add_offset` / `_FillValue` at **import**) is separate from this profile — it changes stored bytes at convert, not at query via profile. Any `scale_factor` / `add_offset` left on a decoded dataset records what was already applied.
 
 ---
 

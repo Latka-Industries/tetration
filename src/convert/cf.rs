@@ -1,4 +1,4 @@
-//! CF conventions (`scale_factor`, `add_offset`, `_FillValue`) applied at import.
+//! CF conventions (`scale_factor`, `add_offset`, fill values) applied at import.
 
 use crate::utils::dtype::ElementDtype;
 
@@ -10,6 +10,9 @@ pub(crate) struct CfTransform {
     pub scale: f64,
     pub offset: f64,
     pub fill_value: Option<f64>,
+    /// `missing_value` and `fill_value`. These are masked too, because import retires
+    /// every active fill attr once the data is decoded.
+    pub alias_fills: [Option<f64>; 2],
 }
 
 impl CfTransform {
@@ -65,8 +68,14 @@ fn decode_cf_f64(stored: f64, cf: &CfTransform) -> f64 {
     stored * cf.scale + cf.offset
 }
 
+fn cf_fills(cf: &CfTransform) -> impl Iterator<Item = f64> {
+    std::iter::once(cf.fill_value)
+        .chain(cf.alias_fills)
+        .flatten()
+}
+
 fn cf_fill_matches_f32(stored: f32, cf: &CfTransform) -> bool {
-    cf.fill_value.is_some_and(|fill| {
+    cf_fills(cf).any(|fill| {
         let fill_f32 = fill as f32;
         stored.to_bits() == fill_f32.to_bits()
             || (stored - fill_f32).abs() <= cf_fill_tolerance(fill) as f32
@@ -74,7 +83,7 @@ fn cf_fill_matches_f32(stored: f32, cf: &CfTransform) -> bool {
 }
 
 fn cf_fill_matches_f64(stored: f64, cf: &CfTransform) -> bool {
-    cf.fill_value.is_some_and(|fill| {
+    cf_fills(cf).any(|fill| {
         if stored.is_nan() && fill.is_nan() {
             return true;
         }
@@ -97,6 +106,7 @@ pub(crate) fn cf_from_hdf5(ds: &hdf5_metno::Dataset) -> Option<CfTransform> {
         scale: scale.unwrap_or(1.0),
         offset: offset.unwrap_or(0.0),
         fill_value: hdf5_attr_f64(ds, "_FillValue"),
+        alias_fills: ["missing_value", "fill_value"].map(|key| hdf5_attr_f64(ds, key)),
     })
 }
 
@@ -123,6 +133,7 @@ pub(crate) fn cf_from_netcdf(var: &netcdf::Variable<'_>) -> Option<CfTransform> 
         scale: scale.unwrap_or(1.0),
         offset: offset.unwrap_or(0.0),
         fill_value: fill,
+        alias_fills: ["missing_value", "fill_value"].map(|key| nc_attr_f64(var, key)),
     })
 }
 

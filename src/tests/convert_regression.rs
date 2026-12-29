@@ -401,3 +401,244 @@ fn parquet_64_bit_integers_after_null_convert_to_f64() {
         assert_eq!(got, want.map(f64::to_bits), "{name}");
     }
 }
+
+#[cfg(any(feature = "tetration-hdf5", feature = "tetration-netcdf"))]
+mod cf_and_attrs {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use super::dataset_bytes;
+    use crate::catalog::read_tet_summary_v1;
+    use crate::convert::convert_to_tet;
+    use crate::query::{ExecuteQueryOptions, execute_query_json};
+
+    const FILL_KEYS: [(&str, &str); 3] = [
+        ("_FillValue", "tetration_source_FillValue"),
+        ("missing_value", "tetration_source_missing_value"),
+        ("fill_value", "tetration_source_fill_value"),
+    ];
+
+    fn attrs(path: &Path, name: &str) -> BTreeMap<String, String> {
+        let summary = read_tet_summary_v1(&std::fs::read(path).unwrap()).unwrap();
+        summary.metadata.datasets[name].attrs.clone()
+    }
+
+    fn non_negative_sum(path: &Path, name: &str) -> f64 {
+        let bytes = std::fs::read(path).unwrap();
+        let json = format!(r#"{{"dataset":"{name}","filter":{{"ge":0}},"sum":[]}}"#);
+        let resp = execute_query_json(
+            &json,
+            path,
+            &bytes,
+            ExecuteQueryOptions::execute_no_preview(),
+            None,
+        )
+        .unwrap();
+        resp.execution.unwrap().operation_sum.unwrap()
+    }
+
+    fn f64_bits(values: &[f64]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    /// Datasets named by index into `FILL_KEYS` (each with only that key), `all` with
+    /// fills 0, 1, 3 over `[-5, 0, 1, 3, 2]`, and `plain` without CF packing.
+    fn assert_cf_fills_retired(path: &Path) {
+        for (i, (key, source)) in FILL_KEYS.iter().enumerate() {
+            let name = format!("only{i}");
+            assert_eq!(
+                dataset_bytes(path, &name).1,
+                f64_bits(&[1.0, f64::NAN, 7.0]),
+                "{key}"
+            );
+            assert_eq!(non_negative_sum(path, &name), 8.0, "{key}");
+            let got = attrs(path, &name);
+            assert!(!got.contains_key(*key), "{got:?}");
+            assert_eq!(got[*source], "1");
+            assert_eq!(got["add_offset"], "5");
+        }
+
+        let nan = f64::NAN;
+        assert_eq!(
+            dataset_bytes(path, "all").1,
+            f64_bits(&[0.0, nan, nan, nan, 7.0])
+        );
+        let got = attrs(path, "all");
+        for ((key, source), want) in FILL_KEYS.iter().zip(["0", "1", "3"]) {
+            assert!(!got.contains_key(*key), "{got:?}");
+            assert_eq!(got[*source], want);
+        }
+
+        let (_, single) = dataset_bytes(path, "single");
+        let single: Vec<f32> = single
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(single[0], 0.0);
+        assert!(single[1].is_nan());
+
+        let plain = attrs(path, "plain");
+        assert_eq!(plain["_FillValue"], "0");
+        assert_eq!(plain["missing_value"], "0");
+        assert!(!plain.contains_key(FILL_KEYS[0].1));
+    }
+
+    const RAW: [f64; 3] = [-4.0, 1.0, 2.0];
+    const RAW_ALL: [f64; 5] = [-5.0, 0.0, 1.0, 3.0, 2.0];
+
+    #[cfg(feature = "tetration-hdf5")]
+    #[test]
+    fn hdf5_cf_decode_retires_fill_attrs() {
+        use super::h5_attr;
+
+        super::super::ensure_hdf5_no_file_locking();
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("in.h5");
+        {
+            let file = hdf5_metno::File::create(&src).unwrap();
+            let make = |name: &str, data: &[f64]| {
+                file.new_dataset_builder()
+                    .with_data(data)
+                    .create(name)
+                    .unwrap()
+            };
+            for (i, (key, _)) in FILL_KEYS.iter().enumerate() {
+                let ds = make(&format!("only{i}"), &RAW);
+                h5_attr(&ds, "add_offset", 5.0f64);
+                h5_attr(&ds, key, 1.0f64);
+            }
+            let all = make("all", &RAW_ALL);
+            h5_attr(&all, "add_offset", 5.0f64);
+            for ((key, _), fill) in FILL_KEYS.iter().zip([0.0f64, 1.0, 3.0]) {
+                h5_attr(&all, key, fill);
+            }
+            let single = file
+                .new_dataset_builder()
+                .with_data(&[-5.0f32, 0.0])
+                .create("single")
+                .unwrap();
+            h5_attr(&single, "add_offset", 5.0f32);
+            h5_attr(&single, "missing_value", 0.0f32);
+            let plain = make("plain", &RAW);
+            h5_attr(&plain, "_FillValue", 0.0f64);
+            h5_attr(&plain, "missing_value", 0.0f64);
+        }
+        let out = dir.path().join("out.tet");
+        convert_to_tet(&src, &out).unwrap();
+        assert_cf_fills_retired(&out);
+    }
+
+    #[cfg(feature = "tetration-netcdf")]
+    #[test]
+    fn netcdf_cf_decode_retires_fill_attrs() {
+        super::super::ensure_hdf5_no_file_locking();
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("in.nc");
+        let mut file = netcdf::create(&src).unwrap();
+        file.add_dimension("x", 3).unwrap();
+        file.add_dimension("y", 5).unwrap();
+        file.add_dimension("z", 2).unwrap();
+        let mut make = |name: &str, dim: &str, data: &[f64], fills: &[(&str, f64)], cf: bool| {
+            let mut var = file.add_variable::<f64>(name, &[dim]).unwrap();
+            if cf {
+                var.put_attribute("add_offset", 5.0f64).unwrap();
+            }
+            for &(key, fill) in fills {
+                if key == "_FillValue" {
+                    var.set_fill_value(fill).unwrap();
+                } else {
+                    var.put_attribute(key, fill).unwrap();
+                }
+            }
+            var.put_values(data, ..).unwrap();
+        };
+        for (i, (key, _)) in FILL_KEYS.iter().enumerate() {
+            make(&format!("only{i}"), "x", &RAW, &[(key, 1.0)], true);
+        }
+        make(
+            "all",
+            "y",
+            &RAW_ALL,
+            &[
+                ("_FillValue", 0.0),
+                ("missing_value", 1.0),
+                ("fill_value", 3.0),
+            ],
+            true,
+        );
+        make(
+            "plain",
+            "x",
+            &RAW,
+            &[("_FillValue", 0.0), ("missing_value", 0.0)],
+            false,
+        );
+        let mut single = file.add_variable::<f32>("single", &["z"]).unwrap();
+        single.put_attribute("add_offset", 5.0f32).unwrap();
+        single.put_attribute("missing_value", 0.0f32).unwrap();
+        single.put_values(&[-5.0f32, 0.0], ..).unwrap();
+        file.close().unwrap();
+
+        let out = dir.path().join("out.tet");
+        convert_to_tet(&src, &out).unwrap();
+        assert_cf_fills_retired(&out);
+    }
+
+    #[cfg(feature = "tetration-hdf5")]
+    #[test]
+    fn hdf5_numeric_attrs_keep_full_precision() {
+        use super::h5_attr;
+
+        super::super::ensure_hdf5_no_file_locking();
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("in.h5");
+        {
+            let file = hdf5_metno::File::create(&src).unwrap();
+            let ds = file
+                .new_dataset_builder()
+                .with_data(&[16_777_217i32, 16_777_216])
+                .create("a")
+                .unwrap();
+            h5_attr(&ds, "_FillValue", 16_777_217i32);
+            h5_attr(&ds, "i8", -5i8);
+            h5_attr(&ds, "i64", 9_007_199_254_740_993i64);
+            h5_attr(&ds, "u32", u32::MAX);
+            h5_attr(&ds, "u64", u64::MAX);
+            h5_attr(&ds, "f64", 0.1f64);
+            h5_attr(&ds, "huge", 1.0e300f64);
+            h5_attr(&ds, "f32", 0.1f32);
+            h5_attr(&ds, "f32_big", 1.0e20f32);
+            h5_attr(&ds, "exact_int", -9999i32);
+            h5_attr(&ds, "exact_f64", 2.5f64);
+            h5_attr(&ds, "whole_f64", 100.0f64);
+            h5_attr(&ds, "inf", f64::INFINITY);
+            h5_attr(&ds, "nan", f64::NAN);
+            h5_attr(&ds, "flag", true);
+        }
+        let out = dir.path().join("out.tet");
+        convert_to_tet(&src, &out).unwrap();
+
+        let got = attrs(&out, "a");
+        for (key, want) in [
+            ("_FillValue", "16777217"),
+            ("i8", "-5"),
+            ("i64", "9007199254740993"),
+            ("u32", "4294967295"),
+            ("u64", "18446744073709551615"),
+            ("f64", "0.1"),
+            ("huge", &1.0e300f64.to_string()),
+            // Already exact through `f32`: the text must not change.
+            ("f32", "0.1"),
+            ("f32_big", &1.0e20f32.to_string()),
+            ("exact_int", "-9999"),
+            ("exact_f64", "2.5"),
+            ("whole_f64", "100"),
+            ("inf", "inf"),
+            ("nan", "NaN"),
+            ("flag", "1"),
+        ] {
+            assert_eq!(got.get(key).map(String::as_str), Some(want), "{key}");
+        }
+        assert_eq!(non_negative_sum(&out, "a"), 16_777_216.0);
+    }
+}

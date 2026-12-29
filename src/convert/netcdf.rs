@@ -11,7 +11,7 @@ use crate::utils::dtype::ElementDtype;
 use super::cf::cf_from_netcdf;
 use super::import_metadata::{
     finish_convert_footer_with_write_acc, netcdf_dim_names, netcdf_self_import_coords,
-    netcdf_variable_attrs,
+    netcdf_variable_attrs, retire_cf_fill_attrs,
 };
 use super::parallel::NetcdfParallelSource;
 use super::shared::{
@@ -23,8 +23,8 @@ use super::{ConvertError, ConvertProgress, ConvertReport, report};
 /// Import all supported numeric variables from a `NetCDF` file into one `.tet`.
 ///
 /// Walks nested groups (`group/var` → catalog name `group/var`). Numeric dtypes from `u8`
-/// through `f64` are imported. CF `scale_factor` / `add_offset` / `_FillValue` are decoded
-/// per element at tile read.
+/// through `f64` are imported, with `i8` widened to `i16`. CF `scale_factor` / `add_offset` /
+/// fill values are decoded per element at tile read.
 ///
 /// # Errors
 ///
@@ -175,7 +175,7 @@ fn plan_variable_at(
     let chunk_shape = import_chunk_shape(&shape, dtype.elem_size(), source_chunks, chunk_bytes);
     Ok(
         ImportPlan::new(name.to_owned(), dtype, shape, chunk_shape, cf).with_import(
-            netcdf_variable_attrs(var),
+            retire_cf_fill_attrs(netcdf_variable_attrs(var), cf.is_some()),
             netcdf_dim_names(var),
             netcdf_self_import_coords(name, var),
         ),

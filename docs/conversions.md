@@ -31,7 +31,7 @@ sniff format → walk groups/variables/arrays → ImportPlan per dataset
 | **Sniff** | Extension (case-insensitive), optional compression suffix peel (`.gz`, `.bz2`, … — **name only**, file is not decompressed), then magic bytes or Zarr v3 `zarr.json` |
 | **Plan** | One catalog dataset per supported numeric array; nested groups → slash names (`group/var`) |
 | **Chunk grid** | Reuse source chunking when rank matches; else **one tile = full array**. NumPy, CSV, and Parquet have no source chunks, so they use a **64 MiB** leading-axis tile. `--chunk-mib N` retile every dataset to about N MiB and replaces a source grid |
-| **CF decode** | `scale_factor`, `add_offset`, `_FillValue` applied at tile read (HDF5 / NetCDF); stored values become decoded floats + NaN for fill |
+| **CF decode** | `scale_factor`, `add_offset`, and fill (`_FillValue`, `missing_value`, `fill_value`) applied at tile read (HDF5 / NetCDF); stored values become decoded floats + NaN for fill. See [CF conventions](#cf-conventions-partial) for the resulting attrs |
 | **Write** | Streaming multi-dataset `.tet`; payloads **raw** or **zstd** (v1 catalog codecs) |
 | **Metadata** | Selected attrs, `dim_names`, coordinate labels → footer `metadata` (64 KiB inline limit; larger metadata spills — see layout doc) |
 
@@ -51,7 +51,7 @@ Readers mmap the sealed output; convert is **single-writer**, not read-while-wri
 | **Skipped** | Scalars, 0-sized arrays, `f16`, strings, compounds, enums, opaque, VLEN, most exotic HDF5 types |
 | **CF** | Decode at import when attrs present; **requires `f32`/`f64` storage** for packed variables |
 | **Chunking** | HDF5 chunk shape when no CF packing; CF-packed vars → full-array chunk grid |
-| **Metadata** | Preferred attrs (`units`, `long_name`, `standard_name`, …); CF coordinate enrichment for 1-D numeric coord datasets |
+| **Metadata** | Preferred attrs (`units`, `long_name`, `standard_name`, …); scalar numeric attrs are read at full stored precision; CF coordinate enrichment for 1-D numeric coord datasets |
 | **Parallelism** | `--jobs N` (0 = host default, cap 64); per-worker HDF5 file handle |
 
 ### Import: NetCDF (feature `tetration-netcdf`, default)
@@ -201,9 +201,15 @@ Scalars / 0-d NetCDF variables are recorded the same way.
 
 | Supported at import | Not supported |
 | ------------------- | ------------- |
-| `scale_factor`, `add_offset`, `_FillValue` → decode + NaN | `valid_min` / `valid_max`, `missing_value` as non-fill sentinels (unless mapped to fill) |
+| `scale_factor`, `add_offset`, `_FillValue`, `missing_value`, `fill_value` → decode + NaN | `valid_min` / `valid_max`; multi-valued `missing_value` |
 | Decode for **`f32`/`f64` storage** | CF packing stored as integers (`i16`, …) — **rejected** |
 | Attr copy (`units`, `long_name`, …) | Full CF compliance checker; CRS, cell methods, bounds |
+
+After CF decoding, missing cells are NaN and the source fill attrs no longer describe the data:
+
+- `_FillValue`, `missing_value`, and `fill_value` are moved to the inactive keys `tetration_source_FillValue`, `tetration_source_missing_value`, and `tetration_source_fill_value`, which keep the original packed values. Filters still treat NaN as null. Use `nan_count` to count missing cells and `window.pad = "nan"`, because `null_count` and `window.pad = "fill"` find no active fill.
+- `scale_factor` and `add_offset` stay under their original names as a record of the transform already applied. Queries do not apply them again, and HDF5 / NetCDF export omits them. Zarr export copies them as strings, so consumers must not reapply them to decoded data.
+- Datasets without `scale_factor` or `add_offset` are not decoded and keep their fill attrs active.
 
 ### Compression and transport
 
