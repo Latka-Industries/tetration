@@ -649,6 +649,7 @@ pub fn execute_sharded_materialize_multiprocess(
 }
 
 /// Multiprocess tier-C: dense materialize across workers, finish op on the coordinator.
+/// `group_by` on `opts.doc` applies to `op` as it does in single-process execution.
 ///
 /// # Errors
 ///
@@ -662,22 +663,37 @@ pub fn execute_sharded_tier_c_multiprocess(
             "execute_sharded_tier_c_multiprocess requires a materialize-required operation".into(),
         ));
     }
-    let plan = opts.plan;
+    let mut grouped_plan = None;
+    let mut group_count = None;
     let mut resolved = op.clone();
-    if op
-        .axes()
-        .iter()
-        .any(|a| !crate::query::resolve_axes::is_decimal_axis_label(a))
+    if opts.doc.group_by.is_some()
+        || op
+            .axes()
+            .iter()
+            .any(|a| !crate::query::resolve_axes::is_decimal_axis_label(a))
     {
         let mut doc = opts.doc.clone();
         doc.operation = Some(resolved);
         let mmap = mmap_file_read(opts.tet_path)
             .map_err(|e| TetError::Validation(format!("mmap {}: {e}", opts.tet_path.display())))?;
         let (_, doc) = plan_resolved_read(&doc, &mmap)?;
+        if let Some(group_by) = &doc.group_by {
+            // Neither `plan_read_for_document` nor the plan wire carries the label remap.
+            let summary = read_tet_summary_v1(&mmap)?;
+            let mut plan = opts.plan.clone();
+            plan.label_group_remap = crate::query::label_group::build_label_group_remap(
+                group_by,
+                summary.metadata.datasets.get(&doc.dataset),
+                &plan,
+            )?;
+            group_count = crate::query::engine::group_count_for(&doc, &plan);
+            grouped_plan = Some(plan);
+        }
         resolved = doc
             .operation
             .ok_or_else(|| TetError::Validation("internal: resolved operation missing".into()))?;
     }
+    let plan = grouped_plan.as_ref().unwrap_or(opts.plan);
     let op = &resolved;
     let (values, bytes_read) = execute_sharded_materialize_multiprocess(opts)?;
     let materialized = MaterializedLogical::F32 {
@@ -689,6 +705,7 @@ pub fn execute_sharded_tier_c_multiprocess(
     let mut preview = QueryExecutionPreview::from(fields);
     preview.total_bytes_read_from_disk = bytes_read;
     preview.memory_strategy = Some(MemoryStrategy::InMemoryMaterialize.as_str());
+    preview.group_count = group_count;
     Ok(preview)
 }
 

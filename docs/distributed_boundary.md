@@ -82,6 +82,7 @@ Fixtures/tests assert N-shard in-process (and multiprocess where wired) answers 
 
 - f32 dense selection assemble
 - tier-C scalar `median` (global axes)
+- tier-C `median` / `quantile` with `group_by` (multiprocess; the coordinator resolves grouping from the document)
 - transform `zscore` + `write: ram` (in-process)
 
 ### Still refused / deferred

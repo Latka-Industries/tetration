@@ -35,7 +35,7 @@ fn dataset_tensor_bytes(dtype: u32, shape: &[u64], expected: u32) -> Option<u64>
         .flatten()
 }
 
-fn group_count_for(doc: &QueryDocument, plan: &ReadPlan) -> Option<usize> {
+pub(crate) fn group_count_for(doc: &QueryDocument, plan: &ReadPlan) -> Option<usize> {
     let group_by = doc.group_by.as_ref()?;
     if let Some(remap) = &plan.label_group_remap {
         let mut count = 1usize;
