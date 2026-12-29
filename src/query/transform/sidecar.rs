@@ -63,11 +63,18 @@ pub(crate) fn resolve_sidecar_paths(
         ));
     }
 
-    let stem = ctx
-        .tet_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| TetError::Validation("source .tet path has no file stem".into()))?;
+    // Output for a packaged source lands beside the package, so name it after the package.
+    let package = std::path::absolute(ctx.tet_path)
+        .ok()
+        .and_then(|p| spill_policy::enclosing_package(p.parent()?));
+    let stem = match package.as_deref() {
+        Some(pkg) => pkg
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.strip_suffix(".tet.d").unwrap_or(s)),
+        None => ctx.tet_path.file_stem().and_then(|s| s.to_str()),
+    }
+    .ok_or_else(|| TetError::Validation("source .tet path has no file stem".into()))?;
 
     let include_timestamp = hints.timestamp.unwrap_or(true);
     let dest_rel = hints.path.as_deref().map_or_else(

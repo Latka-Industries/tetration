@@ -26,7 +26,7 @@ See `types/transform_method.rs` — `TransformMethod` wire strings match query J
 | `spill`   | `transform_spill`                    | Dtype-native bytes at caller path or cache temp                           |
 | `sidecar` | `transform_sidecar`                  | One-chunk `.tet` beside source (`write.path`, `write.timestamp` optional) |
 
-Sidecar requires a source `.tet` path (`--tet` / `tet_path`). Pass-2 materializes the full logical selection in RAM before writing the sidecar file.
+Sidecar requires a source `.tet` path (`--tet` / `tet_path`). Pass-2 materializes the full logical selection in RAM before writing the sidecar file. For a source inside a `.tet.d` package, the default sidecar goes beside the package and is named after it. Output paths follow the checks in [`spill_policy.rs`](../engine/spill_policy.rs).
 
 Embedders that need a full transformed array without publishing a `.tet` should use [`materialize_query_transform_ram`](../embed_materialize.rs) (`write: ram` only).
 

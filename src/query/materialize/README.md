@@ -27,7 +27,7 @@ Per-dtype materialize + spill:
 ## Outcomes
 
 - **In-core:** `MaterializeReadPlanF32IntoOutcome` with preview samples
-- **Spill:** `spill_read_plan_*` writes raw logical bytes to `WriteHints` path
+- **Spill:** `spill_read_plan_*` writes raw logical bytes to `WriteHints` path through a staged file in the same directory, then renames it into place. Symlink targets are refused.
 - **Fold without full dense RAM:** delegates to `fold/` via `dispatch.rs`
 
 ## Related

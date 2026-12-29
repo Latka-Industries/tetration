@@ -68,24 +68,19 @@ where
     T: bytemuck::Pod + IntScatter + Default,
     F: Fn(&[u8], &ReadPlan, &mut [Option<T>]) -> Result<u64, TetError>,
 {
-    use std::fs::OpenOptions;
     use std::io::Write;
 
     let slot0 = initial_slot(plan)?;
 
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)
+    let staged = crate::utils::fs_device::StagedOutput::create(path)
         .map_err(|e| TetError::Validation(format!("spill open failed: {e}")))?;
+    let mut file = staged.file();
     file.set_len(byte_len)
         .map_err(|e| TetError::Validation(format!("spill set_len failed: {e}")))?;
     file.flush()
         .map_err(|e| TetError::Validation(format!("spill flush failed: {e}")))?;
     let mut out_mmap = unsafe {
-        MmapMut::map_mut(&file)
+        MmapMut::map_mut(file)
             .map_err(|e| TetError::Validation(format!("spill mmap failed: {e}")))?
     };
     let out: &mut [T] = bytemuck::cast_slice_mut(out_mmap.as_mut());
@@ -96,5 +91,9 @@ where
     out_mmap
         .flush()
         .map_err(|e| TetError::Validation(format!("spill mmap flush failed: {e}")))?;
+    drop(out_mmap);
+    staged
+        .commit()
+        .map_err(|e| TetError::Validation(format!("spill rename failed: {e}")))?;
     Ok(total)
 }

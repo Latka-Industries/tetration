@@ -23,6 +23,7 @@ fn init_hdf5_no_file_locking_for_parallel_tests() {
     ensure_hdf5_no_file_locking();
 }
 
+mod bare_tet_path;
 mod catalog;
 mod cell_filter;
 mod cli_convert;
@@ -50,6 +51,7 @@ mod gc;
 mod job;
 mod layout_roundtrip;
 mod metadata;
+mod output_paths;
 mod package;
 mod package_verify;
 mod publish;

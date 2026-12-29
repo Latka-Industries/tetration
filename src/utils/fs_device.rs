@@ -58,6 +58,169 @@ pub fn publish_file(temp: &Path, dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// `true` when `a` and `b` name the same file, including through hard links.
+///
+/// Returns `false` when either path cannot be inspected.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    match (file_id(a), file_id(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    // No access rights are needed to query identity; the flag also admits directories.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    // BY_HANDLE_FILE_INFORMATION is thirteen consecutive DWORDs.
+    let mut info = [0u32; 13];
+    // SAFETY: the handle is open and `info` has the size and alignment the call expects.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let index = (u64::from(info[11]) << 32) | u64::from(info[12]);
+    Ok((u64::from(info[7]), index))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_id(_path: &Path) -> io::Result<(u64, u64)> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Refuse to replace a symlink or anything other than a regular file at `dest`.
+pub(crate) fn check_replaceable(dest: &Path) -> io::Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(dest) {
+        Ok(meta) if meta.is_symlink() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing to write through symlink {}", dest.display()),
+        )),
+        Ok(meta) if !meta.is_file() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", dest.display()),
+        )),
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Output written to a new file beside `dest` and renamed over it by [`Self::commit`].
+///
+/// The existing file at `dest` is never opened, so a link swapped in there cannot redirect
+/// the write. Dropping without committing removes the staged file.
+pub(crate) struct StagedOutput {
+    temp: std::path::PathBuf,
+    dest: std::path::PathBuf,
+    file: Option<std::fs::File>,
+    committed: bool,
+}
+
+impl StagedOutput {
+    pub(crate) fn create(dest: &Path) -> io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+
+        let existing = check_replaceable(dest)?;
+        let dir = dest.parent().unwrap_or_else(|| Path::new(""));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        loop {
+            let temp = dir.join(format!(
+                ".tet-out-{}-{}-{nanos}.tmp",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+            {
+                Ok(file) => {
+                    let staged = Self {
+                        temp,
+                        dest: dest.to_path_buf(),
+                        file: Some(file),
+                        committed: false,
+                    };
+                    // Keep the replaced file's access bits.
+                    if cfg!(unix)
+                        && let Some(meta) = existing
+                    {
+                        staged.file().set_permissions(meta.permissions())?;
+                    }
+                    return Ok(staged);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    pub(crate) fn file(&self) -> &std::fs::File {
+        self.file
+            .as_ref()
+            .expect("staged file is open until commit")
+    }
+
+    /// Close the staged file and rename it over `dest`. Drop any mapping first.
+    pub(crate) fn commit(mut self) -> io::Result<()> {
+        self.file = None;
+        check_replaceable(&self.dest)?;
+        std::fs::rename(&self.temp, &self.dest)?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for StagedOutput {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.file = None;
+            let _ = std::fs::remove_file(&self.temp);
+        }
+    }
+}
+
+/// Like [`publish_file`], but always ends in a rename so `dest` is never written in place.
+pub(crate) fn publish_file_replacing(temp: &Path, dest: &Path) -> io::Result<()> {
+    if temp == dest {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    check_replaceable(dest)?;
+    if same_filesystem(temp, dest)? {
+        return std::fs::rename(temp, dest);
+    }
+    copy_replacing(temp, dest)
+}
+
+fn copy_replacing(temp: &Path, dest: &Path) -> io::Result<()> {
+    let staged = StagedOutput::create(dest)?;
+    io::copy(&mut std::fs::File::open(temp)?, &mut staged.file())?;
+    staged.commit()?;
+    std::fs::remove_file(temp)
+}
+
 fn path_for_device_probe(path: &Path) -> std::path::PathBuf {
     if let Ok(meta) = path.metadata() {
         if meta.is_file() {
@@ -140,6 +303,11 @@ fn volume_serial_number(path: &Path) -> io::Result<u64> {
 #[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetFileInformationByHandle(
+        h_file: *mut std::ffi::c_void,
+        lp_file_information: *mut u32,
+    ) -> i32;
+
     fn GetVolumePathNameW(
         lpsz_file_name: *const u16,
         lpsz_volume_path_name: *mut u16,
@@ -181,5 +349,22 @@ mod tests {
         publish_file(&temp, &dest).unwrap();
         assert!(!temp.exists());
         assert_eq!(fs::read(&dest).unwrap(), b"payload");
+    }
+
+    #[test]
+    fn copy_replacing_leaves_linked_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join("temp.bin");
+        let other = dir.path().join("other.bin");
+        let dest = dir.path().join("dest.bin");
+        fs::write(&temp, b"payload").unwrap();
+        fs::write(&other, b"old").unwrap();
+        fs::hard_link(&other, &dest).unwrap();
+        assert!(same_file(&other, &dest));
+        copy_replacing(&temp, &dest).unwrap();
+        assert!(!temp.exists());
+        assert_eq!(fs::read(&dest).unwrap(), b"payload");
+        assert_eq!(fs::read(&other).unwrap(), b"old");
+        assert!(!same_file(&other, &dest));
     }
 }

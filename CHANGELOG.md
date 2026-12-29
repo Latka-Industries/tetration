@@ -20,6 +20,8 @@
 - CUDA reductions upload their input once. A failed device allocation or missing CUDA libraries now fall back to the CPU, where they used to panic.
 
 - `spill` output and statistics computed over the memory budget now mark chunks a filter skipped as NaN. They held 0, which changed `median`, `quantile`, and `histogram` results.
+- `spill` and transform output can no longer overwrite the source `.tet`, write inside a `.tet.d` package, or write through a symlink. Rejected paths no longer create directories. Default output for a package now goes beside the package (THI-898).
+- Executed queries accept a bare `.tet` filename such as `-t data.tet -x` in the CLI, jobs, and the C API (THI-910).
 - Filtered integer reads and spills fill skipped chunks with the dataset fill. They used to fail with "unset elements".
 - Previews attached to filtered reductions mask every rejected cell like a plain read does, so they no longer depend on chunk layout. Integer previews without a usable fill are unchanged.
 - `median` of an even number of equal infinities returns that infinity.

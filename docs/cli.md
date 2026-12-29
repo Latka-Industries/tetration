@@ -102,6 +102,8 @@ Exit code **1** when verification fails (CI-friendly). Manual smoke fixtures: [`
 tet query '{"dataset":"temperature","transform":{"method":"zscore"},"write":{"target":"sidecar","timestamp":false}}' -t data.tet -x -q
 ```
 
+For a `.tet.d` package, relative output paths and default sidecars resolve in the directory holding the package, and the default sidecar uses the package name as `{stem}`. Output paths that name the source file, anything inside a package, or a symlink are rejected ([spill path allowlist](query_engine.md#spill-path-allowlist)).
+
 See [query engine — transform sidecar](query_engine.md#embedder-dense-export) and [JSON examples](query_engine.md#json-examples).
 
 ## `tet qhist`
