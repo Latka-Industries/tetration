@@ -78,10 +78,9 @@ fn route(index: usize) -> DeviceRoute {
     }
 }
 
-/// Without HIP (as in CI) every ROCm route falls back. With HIP, an invalid index does.
-#[cfg(feature = "tetration-rocm")]
+/// Without a GPU runtime (as in CI) every route falls back. With one, an invalid index does.
 #[test]
-fn rocm_falls_back_to_cpu_without_a_device() {
+fn gpu_falls_back_to_cpu_without_a_device() {
     let fx = fixture(
         D::F32,
         &[8],
@@ -90,9 +89,10 @@ fn rocm_falls_back_to_cpu_without_a_device() {
     );
     let plan = fx.plan("");
     let missing = try_scalar_gpu_fold(&fx.bytes, &plan, 0, K::Sum, route(0), D::F32).is_err();
-    let mut devices = vec!["rocm:4096"];
+    let invalid = format!("{DEVICE}:4096");
+    let mut devices = vec![invalid.as_str()];
     if missing {
-        devices.extend(["rocm", "rocm:multi"]);
+        devices.extend([DEVICE, DEVICE_MULTI]);
     }
     for device in devices {
         for op in ["sum", "count", "var"] {
@@ -165,6 +165,7 @@ fn check(fx: &Fixture, label: &str) {
 fn cuda_reductions_match_reference() {
     let _guard = HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
     reductions_match_reference();
+    crate::query::gpu::cuda::tests::check_memory_limits();
 }
 
 #[cfg(feature = "tetration-rocm")]

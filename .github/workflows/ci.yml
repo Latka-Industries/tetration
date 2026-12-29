@@ -146,7 +146,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo clippy --features tetration-rocm -- -D warnings
-          cargo test --lib --features tetration-rocm -- rocm device gpu_streaming gpu_sharding
+          cargo test --lib --features tetration-rocm -- rocm gpu:: device gpu_
 
       - name: Build and run C FFI example
         if: runner.os != 'Windows'

@@ -15,6 +15,10 @@
 
 ### Fixed
 
+- Pipelined GPU streaming no longer copies the whole file into memory (THI-915).
+- The CUDA memory check now uses free device memory. It used total memory.
+- CUDA reductions upload their input once. A failed device allocation or missing CUDA libraries now fall back to the CPU, where they used to panic.
+
 - `spill` output and statistics computed over the memory budget now mark chunks a filter skipped as NaN. They held 0, which changed `median`, `quantile`, and `histogram` results.
 - Filtered integer reads and spills fill skipped chunks with the dataset fill. They used to fail with "unset elements".
 - Previews attached to filtered reductions mask every rejected cell like a plain read does, so they no longer depend on chunk layout. Integer previews without a usable fill are unchanged.

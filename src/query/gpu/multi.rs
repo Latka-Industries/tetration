@@ -53,6 +53,8 @@ pub(crate) fn try_multi_driver_fold(
     f16_input: bool,
 ) -> Result<(FoldPlanOutcome, DeviceRoute), &'static str> {
     // Streaming would quietly reduce on the host if the device were missing.
+    #[cfg(feature = "tetration-gpu")]
+    cuda::vram_check(0, 0)?;
     #[cfg(feature = "tetration-rocm")]
     rocm::vram_check(0, 0)?;
     let n_devices = visible_driver_device_count();

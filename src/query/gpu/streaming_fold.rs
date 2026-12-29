@@ -240,32 +240,6 @@ struct ChunkFoldPass<'a, 'b> {
     accum: ChunkFoldAccum<'b>,
 }
 
-struct ReadPlanGeom {
-    dataset_shape: Vec<u64>,
-    chunk_shape: Vec<u64>,
-    selection_box_start: Vec<u64>,
-    selection_box_stop_exclusive: Vec<u64>,
-    selection_step: Vec<u64>,
-    logical_selection_shape: Vec<u64>,
-    logical_element_count: usize,
-    chunk_touch_policy: crate::query::types::ChunkTouchPolicy,
-}
-
-impl ReadPlanGeom {
-    fn from_plan(plan: &ReadPlan) -> Self {
-        Self {
-            dataset_shape: plan.dataset_shape.clone(),
-            chunk_shape: plan.chunk_shape.clone(),
-            selection_box_start: plan.selection_box_start.clone(),
-            selection_box_stop_exclusive: plan.selection_box_stop_exclusive.clone(),
-            selection_step: plan.selection_step.clone(),
-            logical_selection_shape: plan.logical_selection_shape.clone(),
-            logical_element_count: plan.logical_element_count,
-            chunk_touch_policy: plan.chunk_touch_policy,
-        }
-    }
-}
-
 fn fold_chunks_sequential(pass: &mut ChunkFoldPass<'_, '_>) -> Result<(), &'static str> {
     let ChunkFoldPass { io, accum } = pass;
     for &i in io.indices {
@@ -290,74 +264,49 @@ fn fold_chunks_sequential(pass: &mut ChunkFoldPass<'_, '_>) -> Result<(), &'stat
 
 fn fold_chunks_pipelined(pass: &mut ChunkFoldPass<'_, '_>) -> Result<(), &'static str> {
     let ChunkFoldPass { io, accum } = pass;
-    let (work_tx, work_rx) = mpsc::sync_channel::<Result<ChunkPayload, TetError>>(2);
-    let plan_chunks = io.plan.chunks.clone();
-    let plan_geom = ReadPlanGeom::from_plan(io.plan);
-    let preview_cap = io.preview_cap;
-    let f16_input = io.f16_input;
+    let (mmap, plan, indices) = (io.mmap, io.plan, io.indices);
+    let (preview_cap, f16_input) = (io.preview_cap, io.f16_input);
 
-    let decode_indices = io.indices.to_vec();
-    let mmap_vec = io.mmap.to_vec();
-    let decode_handle = thread::spawn(move || {
-        let plan = rebuild_plan_for_decode(&plan_chunks, plan_geom);
-        for &i in &decode_indices {
-            let c = plan.chunks[i].clone();
-            let mut preview = Vec::new();
-            let payload = collect_chunk_with(&mmap_vec, &plan, &c, f16_input, |li, v| {
-                if li < preview_cap {
-                    preview.push((li, v));
+    // The worker borrows the file mapping, so only a few decoded chunks are held.
+    thread::scope(|scope| {
+        let (work_tx, work_rx) = mpsc::sync_channel::<Result<ChunkPayload, TetError>>(2);
+        let decode_handle = scope.spawn(move || {
+            for &i in indices {
+                let mut preview = Vec::new();
+                let payload =
+                    collect_chunk_with(mmap, plan, &plan.chunks[i], f16_input, |li, v| {
+                        if li < preview_cap {
+                            preview.push((li, v));
+                        }
+                    })
+                    .map(|(bytes, vals)| ChunkPayload {
+                        bytes,
+                        vals,
+                        preview,
+                    });
+                if work_tx.send(payload).is_err() {
+                    break;
                 }
-            })
-            .map(|(bytes, vals)| ChunkPayload {
+            }
+        });
+
+        for payload in work_rx {
+            let ChunkPayload {
                 bytes,
                 vals,
                 preview,
-            });
-            if work_tx.send(payload).is_err() {
-                break;
+            } = payload.map_err(|_| "gpu_host_decode_failed")?;
+            for (li, v) in preview {
+                io.preview[li] = v;
             }
+            *accum.total_bytes = accum
+                .total_bytes
+                .checked_add(bytes)
+                .ok_or("gpu_host_decode_failed")?;
+            reduce_chunk_payload(&vals, bytes, io.kind, io.backend, accum.gpu_acc)?;
         }
-    });
-
-    for payload in work_rx {
-        let ChunkPayload {
-            bytes,
-            vals,
-            preview,
-        } = payload.map_err(|_| "gpu_host_decode_failed")?;
-        for (li, v) in preview {
-            io.preview[li] = v;
-        }
-        *accum.total_bytes = accum
-            .total_bytes
-            .checked_add(bytes)
-            .ok_or("gpu_host_decode_failed")?;
-        reduce_chunk_payload(&vals, bytes, io.kind, io.backend, accum.gpu_acc)?;
-    }
-    decode_handle.join().map_err(|_| "gpu_runtime_error")?;
-    Ok(())
-}
-
-fn rebuild_plan_for_decode(chunks: &[PlannedChunkIo], geom: ReadPlanGeom) -> ReadPlan {
-    ReadPlan {
-        chunk_touch_policy: geom.chunk_touch_policy,
-        chunk_count: chunks.len(),
-        zone_filter_skipped_chunks: 0,
-        index_filter_skipped_chunks: 0,
-        total_stored_bytes: chunks.iter().map(|c| c.stored_byte_len).sum(),
-        chunks: chunks.to_vec(),
-        dataset_shape: geom.dataset_shape,
-        chunk_shape: geom.chunk_shape,
-        selection_box_start: geom.selection_box_start,
-        selection_box_stop_exclusive: geom.selection_box_stop_exclusive,
-        selection_step: geom.selection_step,
-        logical_selection_shape: geom.logical_selection_shape,
-        logical_element_count: geom.logical_element_count,
-        cell_filter: None,
-        label_eq: None,
-        label_group_remap: None,
-        dataset_fill: None,
-    }
+        decode_handle.join().map_err(|_| "gpu_runtime_error")
+    })
 }
 
 fn reduce_chunk_payload(

@@ -78,6 +78,8 @@ pub(crate) fn try_scalar_f32_fold_cuda(
         );
     }
     let device_index = route.cuda_device.unwrap_or(0);
+    // Streaming would quietly reduce on the host if the device were missing.
+    super::cuda::vram_check(device_index, 0)?;
     let n = plan.logical_element_count;
     let logical_bytes = u64::try_from(n.checked_mul(4).ok_or("gpu_logical_bytes_overflow")?)
         .map_err(|_| "gpu_logical_bytes_overflow")?;

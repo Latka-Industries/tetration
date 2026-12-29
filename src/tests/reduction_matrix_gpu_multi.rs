@@ -417,3 +417,26 @@ mod hardware {
         r.finish();
     }
 }
+
+/// An error mid-pipeline must stop the decode worker and reach the caller.
+#[test]
+fn gpu_pipeline_reports_a_failed_device() {
+    let c = chunks(D::F32, "distinct", |_, _, v| v);
+    let (mut backends, _) = counted(1, Some(0));
+    let res = streaming_fold_chunk_subset(StreamingFoldSubsetRequest {
+        fold: StreamingFoldRequest {
+            backend: backends.remove(0),
+            used: DEVICE,
+            cuda_device: Some(0),
+            mmap: &c.fx.bytes,
+            plan: &c.plan,
+            max_preview: PREVIEW,
+            kind: K::Sum,
+            route: route(0),
+            f16_input: false,
+        },
+        chunk_indices: None,
+        pipeline: true,
+    });
+    assert_eq!(res.err(), Some("gpu_runtime_error"));
+}

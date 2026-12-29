@@ -26,6 +26,8 @@ Do **not** enable `tetration-gpu` and `tetration-rocm` together.
 
 ## CUDA
 
+`cuda.rs` loads `libcuda` and `libnvrtc` at run time. If either library or the requested device is missing, or a device allocation fails, queries fall back to the CPU with `gpu_runtime_error`.
+
 On a machine with an NVIDIA GPU, `libcuda`, and `libnvrtc`, run the hardware test. It shares its cases with the ROCm test in `src/tests/reduction_matrix_gpu.rs`.
 
 ```bash
