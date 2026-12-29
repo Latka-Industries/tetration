@@ -4,7 +4,7 @@
 
 ### Added
 
-- Manual CI bench smoke workflow (`.github/workflows/bench-smoke.yml`, `workflow_dispatch` only): Ubuntu small-tier CPU `bench-large` with downloadable `report.md` / `report.json` (THI-895). Large/extra benches stay local.
+- Manual CI bench smoke workflow (`.github/workflows/bench-smoke.yml`, `workflow_dispatch` only): Ubuntu small-tier CPU `bench-large` via `.github/scripts/bench-smoke.sh`, with downloadable `report.md` / `report.json` (THI-895). Large/extra benches stay local.
 
 ## [0.8.3] - 2026-10-25
 

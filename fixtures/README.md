@@ -162,8 +162,9 @@ Manual GitHub Actions job [`.github/workflows/bench-smoke.yml`](../.github/workf
 (`workflow_dispatch` only — no schedule, not part of the PR Test Suite):
 
 - Ubuntu + Rust 1.95 + Python 3.13
-- `uv run --directory fixtures bench-large --tier small --ops default --tet-device cpu`
-- Uploads `fixtures/bench_results/` (`report.md` / `report.json`)
+- Workflow calls [`.github/scripts/bench-smoke.sh`](../.github/scripts/bench-smoke.sh)
+- That script runs `uv run --directory fixtures bench-large --tier small --ops default --tet-device cpu`
+- Uploads `latest.md`, `runs/bench-smoke/report.md`, `runs/bench-smoke/report.json`, and `bench-smoke.log`
 - Fails if generate, convert, query, or the spec value check fails
 - Does **not** fail on noisy timing; large (~6.7 GiB) and extra (~20 GiB) benches stay local (`mise bench:*`)
 
@@ -171,7 +172,7 @@ Manual GitHub Actions job [`.github/workflows/bench-smoke.yml`](../.github/workf
 # local equivalent
 cargo build --release
 uv sync --directory fixtures
-uv run --directory fixtures bench-large --tier small --ops default --tet-device cpu
+.github/scripts/bench-smoke.sh
 ```
 
 Workload contract (committed, no blobs): `fixtures/benchmark/spec.json` — seeds, element counts, expected mean. Each case is verified after generate.

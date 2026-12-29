@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Fail bench smoke if reports, convert, query, spec, or values are bad."""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import sys
+
+LOG_PATH = pathlib.Path(os.environ.get("BENCH_SMOKE_LOG", "bench-smoke.log"))
+RUN_ID = os.environ.get("BENCH_SMOKE_RUN_ID", "bench-smoke")
+RESULTS = pathlib.Path("fixtures/bench_results")
+LATEST_MD = RESULTS / "latest.md"
+REPORT_JSON = RESULTS / "runs" / RUN_ID / "report.json"
+REPORT_MD = RESULTS / "runs" / RUN_ID / "report.md"
+
+
+def main() -> int:
+    errors: list[str] = []
+
+    if not LATEST_MD.is_file():
+        errors.append(f"missing {LATEST_MD}")
+    if not REPORT_MD.is_file():
+        errors.append(f"missing {REPORT_MD}")
+    if not REPORT_JSON.is_file():
+        errors.append(f"missing {REPORT_JSON}")
+    if LOG_PATH.is_file() and "spec verify failed" in LOG_PATH.read_text(encoding="utf-8"):
+        errors.append(f"spec value check failed (see {LOG_PATH})")
+
+    if REPORT_JSON.is_file():
+        payload = json.loads(REPORT_JSON.read_text(encoding="utf-8"))
+        convert_rows = payload.get("convert") or []
+        if len(convert_rows) != 3:
+            errors.append(f"expected 3 convert rows, got {len(convert_rows)}")
+        for row in convert_rows:
+            if row.get("convert_s") is None:
+                errors.append(f"convert failed for {row.get('format')}/{row.get('tier')}")
+        for op, rows in (payload.get("operations") or {}).items():
+            if len(rows) != 3:
+                errors.append(f"expected 3 {op} rows, got {len(rows)}")
+            for row in rows:
+                loc = f"{row.get('format')}/{row.get('tier')} {op}"
+                if row.get("tet_s") is None:
+                    errors.append(f"query failed for {loc}")
+                if row.get("mismatch"):
+                    errors.append(f"value mismatch for {loc}")
+
+    if errors:
+        print("bench smoke failed:", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+    print("bench smoke checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
