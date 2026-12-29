@@ -918,6 +918,7 @@ Implemented in [`document.rs`](../src/query/document.rs) and planning:
 - Catalog robustness and index property tests: [`src/tests/catalog.rs`](../src/tests/catalog.rs).
 - Query planning, materialize, operations, memory budget, all dtype paths, tier-C stats, transform: [`src/tests/query.rs`](../src/tests/query.rs).
 - Fold I/O policy and contiguous-span detection: [`src/tests/fold.rs`](../src/tests/fold.rs).
+- Generated differential and metamorphic query checks (fixed seeds): [`src/tests/generated_query.rs`](../src/tests/generated_query.rs).
 - SIMD bulk folds vs scalar reference: [`src/tests/variance_simd.rs`](../src/tests/variance_simd.rs).
 - Bulk variance vs Welford reference: [`src/tests/reduction.rs`](../src/tests/reduction.rs).
 - Device routing + GPU smoke: [`src/tests/device.rs`](../src/tests/device.rs).

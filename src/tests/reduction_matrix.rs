@@ -30,14 +30,14 @@ use crate::query::{ReadPlan, parse_query_json, plan_query_with_tet_mmap};
 use crate::utils::dtype::ElementDtype as D;
 
 #[path = "reduction_matrix_ext.rs"]
-mod ext;
+pub(super) mod ext;
 #[path = "reduction_matrix_filters.rs"]
-mod filters;
+pub(super) mod filters;
 #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
 #[path = "reduction_matrix_gpu.rs"]
 mod gpu;
 
-const DTYPES: [D; 10] = [
+pub(super) const DTYPES: [D; 10] = [
     D::F16,
     D::F32,
     D::F64,
@@ -50,7 +50,7 @@ const DTYPES: [D; 10] = [
     D::U64,
 ];
 
-const OPS: [K; 20] = [
+pub(super) const OPS: [K; 20] = [
     K::Sum,
     K::Mean,
     K::Min,
@@ -75,7 +75,7 @@ const OPS: [K; 20] = [
 
 const PREVIEW: usize = 12;
 
-fn encode(dt: D, v: f64) -> Vec<u8> {
+pub(super) fn encode(dt: D, v: f64) -> Vec<u8> {
     match dt {
         D::F16 => half::f16::from_f64(v).to_bits().to_le_bytes().to_vec(),
         D::F32 => (v as f32).to_le_bytes().to_vec(),
@@ -164,7 +164,7 @@ fn arg_best(cells: &[(usize, f64)], better: fn(f64, f64) -> bool) -> f64 {
 
 /// Naive reference over `(index, value)` pairs. `min`, `max`, `arg_min`, and `arg_max`
 /// skip NaN; ties go to the lowest index.
-fn reference(op: K, cells: &[(usize, f64)]) -> f64 {
+pub(super) fn reference(op: K, cells: &[(usize, f64)]) -> f64 {
     let v: Vec<f64> = cells.iter().map(|c| c.1).collect();
     let kept: Vec<f64> = v.iter().copied().filter(|x| !x.is_nan()).collect();
     let count = |f: &dyn Fn(f64) -> bool| v.iter().filter(|&&x| f(x)).count() as f64;
@@ -193,7 +193,7 @@ fn reference(op: K, cells: &[(usize, f64)]) -> f64 {
     }
 }
 
-fn actual(op: K, f: &OperationPreviewFields, scalar: bool) -> Option<Vec<f64>> {
+pub(super) fn actual(op: K, f: &OperationPreviewFields, scalar: bool) -> Option<Vec<f64>> {
     let b = |x: bool| f64::from(u8::from(x));
     macro_rules! pick {
         ($s:ident, $r:ident) => {
@@ -267,7 +267,7 @@ fn close(a: f64, b: f64, rel: f64) -> bool {
     a == b || (a.is_nan() && b.is_nan()) || (a - b).abs() <= rel * a.abs().max(b.abs()).max(1.0)
 }
 
-fn same(a: &[f64], b: &[f64], rel: f64) -> bool {
+pub(super) fn same(a: &[f64], b: &[f64], rel: f64) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| close(x, y, rel))
 }
 
@@ -383,9 +383,9 @@ struct Report {
     failures: BTreeMap<String, (usize, String)>,
 }
 
-struct Expect {
-    shape: Option<Vec<u64>>,
-    cells: Vec<Vec<(usize, f64)>>,
+pub(super) struct Expect {
+    pub(super) shape: Option<Vec<u64>>,
+    pub(super) cells: Vec<Vec<(usize, f64)>>,
     element_count: Option<usize>,
     /// `arg_*` reports the selection size even when a filter drops cells.
     selection_len: usize,
@@ -471,7 +471,7 @@ impl Report {
     }
 }
 
-fn coords(mut li: usize, shape: &[usize]) -> Vec<usize> {
+pub(super) fn coords(mut li: usize, shape: &[usize]) -> Vec<usize> {
     let mut c = vec![0; shape.len()];
     for d in (0..shape.len()).rev() {
         c[d] = li % shape[d];
@@ -480,7 +480,7 @@ fn coords(mut li: usize, shape: &[usize]) -> Vec<usize> {
     c
 }
 
-fn linear(c: &[usize], shape: &[usize]) -> usize {
+pub(super) fn linear(c: &[usize], shape: &[usize]) -> usize {
     c.iter().zip(shape).fold(0, |acc, (x, n)| acc * n + x)
 }
 
@@ -504,7 +504,7 @@ fn scalar_expect(vals: &[f64], keep: &dyn Fn(f64) -> bool) -> Expect {
     }
 }
 
-fn axis_expect(
+pub(super) fn axis_expect(
     vals: &[f64],
     shape: &[usize],
     axes: &[usize],
@@ -881,7 +881,7 @@ fn public_query_path_matches_reference() {
     }
 }
 
-fn op_json(op: K) -> (String, String) {
+pub(super) fn op_json(op: K) -> (String, String) {
     let key = match op {
         K::NullCount { fill } => return ("null_count".into(), format!(r#"{{"fill":{fill}}}"#)),
         K::NormL1 => "norm_l1".into(),
