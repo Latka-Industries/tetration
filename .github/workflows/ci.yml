@@ -64,10 +64,7 @@ jobs:
   test:
     name: Test Suite
     runs-on: ${{ matrix.os }}
-    # Hosted macOS runners are often short on capacity, so Linux and Windows decide the result.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
-      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
