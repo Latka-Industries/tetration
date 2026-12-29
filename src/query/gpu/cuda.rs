@@ -37,6 +37,11 @@ pub(crate) fn visible_device_count() -> usize {
     })
 }
 
+/// Elements each device has reduced successfully, so tests can prove sharding.
+#[cfg(test)]
+pub(crate) static REDUCED_ELEMS: [std::sync::atomic::AtomicUsize; 16] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; 16];
+
 fn with_gpu_state<R>(
     device_index: usize,
     f: impl FnOnce(&GpuState) -> Result<R, String>,
@@ -114,7 +119,7 @@ pub(crate) fn reduce_f32_scalar(
             ..ScalarReductionResult::default_fields(n)
         });
     }
-    with_gpu_state(device_index, |state| {
+    let out = with_gpu_state(device_index, |state| {
         let stream = state.ctx.default_stream();
         let device_buf = stream.clone_htod(host).map_err(|e| format!("{e}"))?;
 
@@ -155,7 +160,14 @@ pub(crate) fn reduce_f32_scalar(
             }
             _ => Err("gpu_unsupported_op".into()),
         }
-    })
+    });
+    #[cfg(test)]
+    if out.is_ok()
+        && let Some(count) = REDUCED_ELEMS.get(device_index)
+    {
+        count.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+    out
 }
 
 fn block_tree_reduce_f32(

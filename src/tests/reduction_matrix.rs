@@ -33,9 +33,9 @@ use crate::utils::dtype::ElementDtype as D;
 mod ext;
 #[path = "reduction_matrix_filters.rs"]
 mod filters;
-#[cfg(feature = "tetration-rocm")]
-#[path = "reduction_matrix_rocm.rs"]
-mod rocm;
+#[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
+#[path = "reduction_matrix_gpu.rs"]
+mod gpu;
 
 const DTYPES: [D; 10] = [
     D::F16,

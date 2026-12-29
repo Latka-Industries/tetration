@@ -102,7 +102,7 @@ Manual GitHub Actions job [`.github/workflows/fuzz-smoke.yml`](../.github/workfl
 
 - Ubuntu + nightly toolchain
 - `verify_tet_bytes`, `verify_tet_package`, `parse_query_json`, `parse_job`, and index targets each for 60s
-- Not part of the PR Test Suite / MSRV matrix
+- Not part of the PR Test Suite
 
 ```bash
 # local equivalents (prefer these day-to-day)

@@ -24,13 +24,13 @@ mod host;
 pub(crate) mod streaming_fold;
 
 #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
-mod multi;
+pub(crate) mod multi;
 
 #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
 mod kernels;
 
 #[cfg(feature = "tetration-gpu")]
-mod cuda;
+pub(crate) mod cuda;
 
 #[cfg(feature = "tetration-rocm")]
 mod rocm;
