@@ -888,13 +888,19 @@ mod hdf5 {
             let back = dir.path().join("back.tet");
             convert_to_tet(&exported, &back).unwrap();
             let back = Tet::open(&back);
-            let h5 = File::open(&exported).unwrap();
             for w in &want {
                 back.assert_values(w);
-                // Excluded: HDF5 export writes string attrs as arrays of `u8`, which
-                // import drops, so only the presence of the attr is checked.
-                let ds = h5.dataset(&w.name).unwrap();
-                assert_eq!(ds.attr("units").is_ok(), w.meta.attrs.contains_key("units"));
+                let mut attrs = back.attrs(&w.name);
+                assert!(attrs.remove("tetration_dtype").is_some());
+                // Export keeps only basic string attrs.
+                let kept: Attrs = w
+                    .meta
+                    .attrs
+                    .iter()
+                    .filter(|(k, _)| *k == "units")
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                assert_eq!(attrs, kept, "{}", w.name);
             }
         });
     }

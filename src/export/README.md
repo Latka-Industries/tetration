@@ -5,7 +5,7 @@ Round-trip interchange from an existing `.tet`:
 | Target | API | Feature | Notes |
 | ------ | --- | ------- | ----- |
 | **Zarr v3** directory | `export_tet_to_zarr` | always | Copies full **raw or zstd** chunks as stored; pads partial edge chunks to the full chunk shape |
-| **HDF5** file | `export_tet_to_hdf5` | `tetration-hdf5` | Dense numeric write; slash names → groups |
+| **HDF5** file | `export_tet_to_hdf5` | `tetration-hdf5` | Dense numeric write; slash names → groups; attrs as variable-length UTF-8 strings |
 | **NetCDF-4** file | `export_tet_to_netcdf` | `tetration-netcdf` | Dense numeric write; `dim_names` → dimensions |
 
 Dispatcher: `export_tet` / `export_tet_with_progress` pick the writer from the output path (directory / `.zarr` → Zarr; `.h5`/`.hdf5` → HDF5; `.nc`/`.netcdf` → NetCDF).

@@ -283,6 +283,64 @@ mod hdf5_export {
             "expected basic attrs on exported temperature, got {names:?}"
         );
     }
+
+    #[test]
+    fn export_hdf5_string_attrs_round_trip() {
+        use std::collections::BTreeMap;
+
+        use hdf5_metno::types::VarLenUnicode;
+
+        use crate::catalog::{
+            DATASET_DTYPE_TAG_V1, MetadataLimitsV1, TetDatasetWrite, TetWriterSession,
+        };
+
+        super::super::ensure_hdf5_no_file_locking();
+        let dir = tempfile::tempdir().unwrap();
+        let tet = dir.path().join("in.tet");
+        let h5_out = dir.path().join("out.h5");
+        let back = dir.path().join("back.tet");
+
+        let limit = MetadataLimitsV1::DEFAULT.attr_string_bytes;
+        let attrs = BTreeMap::from([
+            ("units".to_owned(), "°C".to_owned()),
+            ("long_name".to_owned(), "温度 🌡".to_owned()),
+            ("description".to_owned(), "x".repeat(limit)),
+        ]);
+        let mut ds = TetDatasetWrite::row_major(
+            "g/a",
+            DATASET_DTYPE_TAG_V1.i32,
+            &[2, 2],
+            &[2, 2],
+            vec![0; 16],
+        )
+        .unwrap();
+        ds.attrs.clone_from(&attrs);
+        ds.dim_names = Some(vec!["row".to_owned(), "col".to_owned()]);
+        let mut session = TetWriterSession::create(&tet);
+        session.push_dataset(ds).unwrap();
+        session.commit().unwrap();
+        export_tet_to_hdf5(&tet, &h5_out).unwrap();
+
+        let mut want = attrs;
+        want.insert("dim_names".to_owned(), "row,col".to_owned());
+        want.insert("tetration_dtype".to_owned(), "i32".to_owned());
+        {
+            let file = hdf5_metno::File::open(&h5_out).unwrap();
+            let read = |at: &hdf5_metno::Location, key: &str| {
+                let v: VarLenUnicode = at.attr(key).unwrap().read_scalar().unwrap();
+                v.as_str().to_owned()
+            };
+            assert_eq!(read(&file, "tetration_export"), env!("CARGO_PKG_VERSION"));
+            let ds = file.dataset("g/a").unwrap();
+            for (key, value) in &want {
+                assert_eq!(&read(&ds, key), value, "{key}");
+            }
+        }
+
+        convert_h5_to_tet_with_progress(&h5_out, &back, 1, None::<fn(_)>).unwrap();
+        let summary = read_tet_summary_v1(&std::fs::read(&back).unwrap()).unwrap();
+        assert_eq!(summary.metadata.datasets["g/a"].attrs, want);
+    }
 }
 
 #[cfg(feature = "tetration-netcdf")]

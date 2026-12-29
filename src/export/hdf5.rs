@@ -3,7 +3,8 @@
 use std::path::Path;
 use std::time::Instant;
 
-use hdf5_metno::File;
+use hdf5_metno::types::VarLenUnicode;
+use hdf5_metno::{File, Location};
 
 use crate::catalog::{DatasetRecordV1, TetFileSummaryV1};
 use crate::utils::dtype::ElementDtype;
@@ -17,7 +18,7 @@ use super::common::{
 /// Export a mapped `.tet` to an HDF5 file (dense numeric datasets).
 ///
 /// Slash-separated catalog names become nested groups. Footer attrs and `dim_names`
-/// (when present) are written as string attributes.
+/// (when present) are written as scalar variable-length UTF-8 string attributes.
 ///
 /// # Errors
 ///
@@ -41,9 +42,7 @@ pub fn export_tet_to_hdf5_with_progress(
     ensure_missing_file(output)?;
     let (mmap, summary) = open_summary(input)?;
     let file = File::create(output)?;
-    file.new_attr_builder()
-        .with_data(env!("CARGO_PKG_VERSION"))
-        .create("tetration_export")?;
+    write_string_attr(&file, "tetration_export", env!("CARGO_PKG_VERSION"))?;
 
     let chunks_total = summary.chunks.len() as u64;
     let mut chunks_done = 0u64;
@@ -92,17 +91,9 @@ fn export_dataset(
     if let Some(dims) = dataset_dim_names(summary, &ds.name)
         && dims.len() == ds.shape.len()
     {
-        let joined = dims.join(",");
-        h5_ds
-            .new_attr_builder()
-            .with_data(joined.as_str())
-            .create("dim_names")?;
+        write_string_attr(&h5_ds, "dim_names", &dims.join(","))?;
     }
-    h5_ds
-        .new_attr_builder()
-        .with_data(element_dtype_wire_label(elem))
-        .create("tetration_dtype")?;
-    Ok(())
+    write_string_attr(&h5_ds, "tetration_dtype", element_dtype_wire_label(elem))
 }
 
 fn write_typed_dataset(
@@ -158,9 +149,48 @@ fn write_string_attrs(
         if key == "tetration_dtype" || key == "dim_names" {
             continue;
         }
-        ds.new_attr_builder()
-            .with_data(value.as_str())
-            .create(key.as_str())?;
+        write_string_attr(ds, key, value)?;
     }
     Ok(())
+}
+
+/// Write `value` as a scalar variable-length UTF-8 attribute, the form the importer reads
+/// at any length. Passing a bare `&str` to `with_data` would store an array of `u8`.
+fn write_string_attr(at: &Location, key: &str, value: &str) -> Result<(), ExportError> {
+    let text: VarLenUnicode = value.parse().map_err(|e| {
+        ExportError::Hdf5(format!(
+            "attribute `{key}` on `{}` cannot be stored as an HDF5 string: {e}",
+            at.name()
+        ))
+    })?;
+    at.new_attr::<VarLenUnicode>()
+        .create(key)?
+        .write_scalar(&text)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn string_attrs_keep_empty_and_long_values() {
+        crate::tests::ensure_hdf5_no_file_locking();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("attrs.h5");
+        // Longer than the 64 KiB limit on fixed-size HDF5 attributes.
+        let long = "é".repeat(50_000);
+        {
+            let file = File::create(&path).unwrap();
+            write_string_attr(&file, "empty", "").unwrap();
+            write_string_attr(&file, "long", &long).unwrap();
+            let err = write_string_attr(&file, "nul", "a\0b").unwrap_err();
+            assert!(err.to_string().contains("`nul`"), "{err}");
+        }
+        let file = File::open(&path).unwrap();
+        for (key, want) in [("empty", ""), ("long", long.as_str())] {
+            let got: VarLenUnicode = file.attr(key).unwrap().read_scalar().unwrap();
+            assert_eq!(got.as_str(), want);
+        }
+    }
 }
