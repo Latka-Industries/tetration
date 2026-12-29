@@ -756,7 +756,7 @@ See [README — Library use](../README.md#library-use) and Phase 9 notes in this
 | **`nan_count`**              | A/B            | Count of NaN elements; complements **`any_nan`** (boolean).                                                                   |
 | **`inf_count`**              | A/B            | Count of ±infinity; complements **`any_inf`** (boolean).                                                                      |
 | **`any_inf`**                | A/B            | True when any element is ±infinity (float/`f16`; integers contribute false).                                                  |
-| **`null_count`**             | A/B            | Fill from query `fill` or footer attrs (`_FillValue`, `missing_value`, `fill_value`).                                         |
+| **`null_count`**             | A/B            | Fill from query `fill` or footer attrs (`_FillValue`, `missing_value`, `fill_value`). CF-decoded imports store NaN and have no active fill; use `nan_count`. |
 | **Related QC counts**        | A/B            | Deferred — e.g. `finite_count`.                                                                                               |
 | **Histogram `min` / `max`**  | C              | **Done** — caller-supplied bin edges on scalar histogram (both required when either set).                                     |
 | **Covariance / correlation** | C              | **Done** — rank-2; `axis` = observation dimension (`operation_covariance` / `operation_correlation` row-major `order×order`). |

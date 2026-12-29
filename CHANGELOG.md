@@ -30,6 +30,11 @@
 - `selection` labels, `label_filter`, label `group_by`, and secondary indexes no longer borrow coordinate labels that belong to another axis of the same length.
 - `materialize_query_transform_ram` and `execute_sharded_tier_c_multiprocess` accept axis names such as `"t"`.
 - Transform statistics now use only finite cells, so one NaN or infinity no longer wipes out `zscore`, `center`, `scale`, `l1`, or `l2` output.
+- Parquet import converts `int64` and `uint64` values that follow a null to `f64`. Their raw bits used to be stored as `f64` (THI-899).
+- Zarr v3 import reads big-endian data correctly and skips arrays with unsupported codecs such as `transpose`, which used to import misplaced values (THI-899).
+- HDF5 and NetCDF import stores signed 8-bit data as `i16`, so negative values are kept. They used to be imported as `u8` (THI-899).
+- After CF decoding, HDF5 and NetCDF import moves `_FillValue`, `missing_value`, and `fill_value` to inactive `tetration_source_*` attrs, so filters no longer drop valid cells. `missing_value` and `fill_value` cells now decode to NaN too. Use `nan_count` on these datasets (THI-900).
+- HDF5 import keeps the full precision of numeric attributes, which used to be rounded to `f32` (THI-900).
 - Filtered `softmax` no longer counts rejected cells, and spilled transforms write NaN for chunks a filter skipped.
 - Filtered reductions no longer fail when a filter skips the leading chunks or every chunk.
 - Fill values, `eq`, and `ne` on `f32` / `f16` now match at the stored precision, so `0.1` finds `0.1`. Equality also treats `-0.0` as `0`.

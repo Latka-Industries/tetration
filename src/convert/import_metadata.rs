@@ -115,25 +115,80 @@ fn hdf5_attr_string(ds: &hdf5_metno::Dataset, name: &str) -> Option<String> {
     if let Ok(s) = reader.read_scalar::<VarLenAscii>() {
         return non_empty_string(s.as_str().to_owned());
     }
-    if let Ok(dt) = attr.dtype()
-        && let Ok(td) = dt.to_descriptor()
-        && let Some(s) = hdf5_attr_string_fixed(&reader, &td)
+    let td = attr.dtype().ok().and_then(|dt| dt.to_descriptor().ok());
+    if let Some(td) = &td
+        && let Some(s) = hdf5_attr_string_fixed(&reader, td)
     {
         return non_empty_string(s);
     }
-    if let Ok(f) = reader.read_scalar::<f32>() {
-        return Some(f.to_string());
+    hdf5_attr_number(&reader, td.as_ref())
+}
+
+/// Read a scalar numeric attr in its stored type. HDF5 converts between numeric types
+/// on request, so the stored type has to pick the read type.
+#[cfg(feature = "tetration-hdf5")]
+fn hdf5_attr_number(
+    reader: &hdf5_metno::Reader<'_>,
+    td: Option<&hdf5_metno::types::TypeDescriptor>,
+) -> Option<String> {
+    use hdf5_metno::types::{FloatSize, TypeDescriptor};
+
+    match td {
+        Some(TypeDescriptor::Unsigned(_)) => {
+            reader.read_scalar::<u64>().ok().map(|n| n.to_string())
+        }
+        Some(TypeDescriptor::Enum(e)) if !e.signed => {
+            reader.read_scalar::<u64>().ok().map(|n| n.to_string())
+        }
+        Some(TypeDescriptor::Integer(_) | TypeDescriptor::Enum(_)) => {
+            reader.read_scalar::<i64>().ok().map(|n| n.to_string())
+        }
+        // `None` covers numeric types hdf5-metno cannot describe.
+        Some(TypeDescriptor::Float(FloatSize::U8)) | None => {
+            reader.read_scalar::<f64>().ok().map(f64_attr_string)
+        }
+        // `f32`, and booleans, which stay "0" / "1".
+        _ => reader.read_scalar::<f32>().ok().map(|f| f.to_string()),
     }
-    if let Ok(f) = reader.read_scalar::<f64>() {
-        return Some(f.to_string());
+}
+
+/// Format an `f64` attr. The `f32` text earlier releases wrote is kept when it parses
+/// back to the same `f64`, so values that were already exact keep their spelling.
+#[cfg(feature = "tetration-hdf5")]
+fn f64_attr_string(value: f64) -> String {
+    #[allow(clippy::cast_possible_truncation)]
+    let narrow = (value as f32).to_string();
+    if narrow
+        .parse::<f64>()
+        .is_ok_and(|parsed| parsed.to_bits() == value.to_bits())
+    {
+        return narrow;
     }
-    if let Ok(n) = reader.read_scalar::<i32>() {
-        return Some(n.to_string());
+    value.to_string()
+}
+
+/// Move fill attrs to inactive keys after CF decoding has turned those cells into NaN.
+///
+/// The source fill is in packed units, so leaving it active would hide valid decoded
+/// cells. `scale_factor` and `add_offset` stay as a record of the applied transform.
+#[cfg(any(feature = "tetration-hdf5", feature = "tetration-netcdf"))]
+pub(crate) fn retire_cf_fill_attrs(
+    mut attrs: BTreeMap<String, String>,
+    decoded: bool,
+) -> BTreeMap<String, String> {
+    if !decoded {
+        return attrs;
     }
-    if let Ok(n) = reader.read_scalar::<i64>() {
-        return Some(n.to_string());
+    for (active, retired) in [
+        ("_FillValue", "tetration_source_FillValue"),
+        ("missing_value", "tetration_source_missing_value"),
+        ("fill_value", "tetration_source_fill_value"),
+    ] {
+        if let Some(value) = attrs.remove(active) {
+            attrs.insert(retired.to_owned(), value);
+        }
     }
-    None
+    attrs
 }
 
 #[cfg(feature = "tetration-netcdf")]
@@ -440,7 +495,7 @@ pub(crate) fn netcdf_inline_coord_labels(var: &netcdf::Variable<'_>) -> Option<C
         NcVariableType::Int(netcdf::types::IntType::U16) => (0..n)
             .filter_map(|i| var.get_value::<u16, _>(i).ok().map(label_from_display))
             .collect(),
-        NcVariableType::Int(netcdf::types::IntType::I16) => (0..n)
+        NcVariableType::Int(netcdf::types::IntType::I8 | netcdf::types::IntType::I16) => (0..n)
             .filter_map(|i| var.get_value::<i16, _>(i).ok().map(label_from_display))
             .collect(),
         _ => return None,

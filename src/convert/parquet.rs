@@ -268,7 +268,7 @@ impl ColumnBuild {
         for value in array {
             match value {
                 None => self.push_numeric_null(),
-                Some(value) => self.push_numeric_bits(&signed_le_bytes(value.into(), width), width),
+                Some(value) => self.push_integer_bits(&signed_le_bytes(value.into(), width)),
             }
         }
     }
@@ -282,7 +282,7 @@ impl ColumnBuild {
             match value {
                 None => self.push_numeric_null(),
                 Some(value) => {
-                    self.push_numeric_bits(&unsigned_le_bytes(value.into(), width), width);
+                    self.push_integer_bits(&unsigned_le_bytes(value.into(), width));
                 }
             }
         }
@@ -294,7 +294,7 @@ impl ColumnBuild {
     ) {
         for value in array {
             let bits = value.unwrap_or(f32::NAN).to_le_bytes();
-            self.push_numeric_bits(&bits, 4);
+            self.push_float_bits(&bits);
         }
     }
 
@@ -304,11 +304,12 @@ impl ColumnBuild {
     ) {
         for value in array {
             let bits = value.unwrap_or(f64::NAN).to_le_bytes();
-            self.push_numeric_bits(&bits, 8);
+            self.push_float_bits(&bits);
         }
     }
 
-    fn push_numeric_bits(&mut self, bits: &[u8], width: usize) {
+    /// Append one integer, converting it when an earlier null promoted the column to `f64`.
+    fn push_integer_bits(&mut self, bits: &[u8]) {
         let Kind::Num {
             dtype,
             bytes,
@@ -317,12 +318,18 @@ impl ColumnBuild {
         else {
             return;
         };
-        if *dtype == ElementDtype::F64 && width != 8 {
+        if *dtype == ElementDtype::F64 {
             let value = integer_bits_as_f64(bits, *signed);
             bytes.extend_from_slice(&value.to_le_bytes());
             return;
         }
         bytes.extend_from_slice(bits);
+    }
+
+    fn push_float_bits(&mut self, bits: &[u8]) {
+        if let Kind::Num { bytes, .. } = &mut self.kind {
+            bytes.extend_from_slice(bits);
+        }
     }
 
     fn push_numeric_null(&mut self) {
