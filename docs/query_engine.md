@@ -83,6 +83,7 @@ Embedders can plan and execute against a pinned package object using [`PackageSt
 ```text
 parse_tet_uri → pin_packed_tet (CURRENT once or explicit G)
   → plan_catalog_fetch (superblock + TIDX [+ footer probe])
+  → fetch any footer JSON or spilled metadata the probe missed
   → build_read_plan
   → plan_query_fetch (catalog ranges ∪ touched chunk payloads)
   → assemble_object_from_ranges → existing mmap query engine
@@ -110,7 +111,7 @@ Public package API: [`TetPackage::pin_current`](../src/catalog/package.rs) / `pi
 
 ### Latency assumptions
 
-- Catalog bootstrap is typically **one or two** `read_at` calls (header through TIDX; optional EOF footer probe when the history flag is set).
+- Catalog bootstrap is typically **one or two** `read_at` calls (header through TIDX; optional EOF footer probe when the history flag is set). When the footer JSON or a metadata spill extends past the 64 KiB probe, the missing bytes are fetched too. These reads are capped by `MetadataLimitsV1` (64 KiB footer JSON, 16 MiB spilled metadata), and a larger spill is rejected. `plan_catalog_fetch` and `plan_query_fetch` alone do not list those extra ranges.
 - Each planned chunk is one `read_at` unless ranges merge. Optional [`CachingStore`](../src/catalog/store/cache.rs) / [`BlockCache`](../src/catalog/store/cache.rs) remember packed ranges by `(generation_id, offset)` so a repeat on the same pin does not refetch; a new pin never reuses another generation’s entries (THI-501). Omit the wrapper to leave caching off.
 - `assemble_object_from_ranges` builds a sparse in-memory image (zero-filled gaps) capped at 64 MiB so the existing mmap engine can run. Larger objects need a non-assembling execute path later.
 

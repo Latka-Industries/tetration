@@ -71,6 +71,7 @@ mod small_tet_fixtures;
 mod store;
 mod store_cache;
 mod store_ingest;
+mod store_metadata_spill;
 mod store_prune;
 mod store_query;
 #[cfg(feature = "tetration-s3")]

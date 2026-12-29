@@ -1,7 +1,7 @@
 //! Plan and execute queries against a pinned store-backed `packed.tet` (THI-470).
 
 use crate::catalog::store::{
-    GenerationPin, PackageStore, PinnedPackedTet, assemble_object_from_ranges, pin_packed_tet,
+    GenerationPin, PackageStore, PinnedPackedTet, assemble_query_image, pin_packed_tet,
     read_generation_manifest, read_superblock_at, read_tet_summary_at_store, secondary_index_key,
     zone_maps_key,
 };
@@ -57,7 +57,7 @@ pub fn execute_query_with_store(
     let planned = plan_read_for_document(doc, &catalog_image)?;
     let fetch = plan_query_fetch(&pin.object_key, pin.object_len, &sb, &planned.read_plan)
         .map_err(|e| TetError::Validation(e.to_string()))?;
-    let buf = assemble_object_from_ranges(store, &pin.object_key, pin.object_len, &fetch.ranges)
+    let buf = assemble_query_image(store, &pin.object_key, pin.object_len, &sb, &fetch.ranges)
         .map_err(|e| TetError::Validation(e.to_string()))?;
     let zones = load_store_zone_maps(store, pin.generation)?;
     let index = load_store_secondary_index(store, pin.generation);
@@ -135,7 +135,7 @@ fn materialize_catalog_image(
         .map_err(|e| TetError::Validation(e.to_string()))?;
     let plan = crate::catalog::store::plan_catalog_fetch(pin.object_len, &sb)
         .map_err(|e| TetError::Validation(e.to_string()))?;
-    assemble_object_from_ranges(store, &pin.object_key, pin.object_len, &plan.ranges)
+    assemble_query_image(store, &pin.object_key, pin.object_len, &sb, &plan.ranges)
         .map_err(|e| TetError::Validation(e.to_string()))
 }
 

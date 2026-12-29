@@ -17,6 +17,9 @@ pub fn chunk_payload_ranges(plan: &ReadPlan) -> Vec<ByteRange> {
 
 /// Catalog + payload ranges for a pinned object and [`ReadPlan`].
 ///
+/// Spilled metadata outside the footer probe is not included; `execute_query_with_store`
+/// fetches it separately.
+///
 /// # Errors
 ///
 /// Catalog index bounds errors from [`plan_catalog_fetch`].

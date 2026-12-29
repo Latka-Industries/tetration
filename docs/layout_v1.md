@@ -220,7 +220,7 @@ Chunk payload validation uses **`file_len − footer_suffix`** (footer JSON + ta
 
 **`history` rows** — each entry is a JSON object `{ "op", "source", "at", "parents"?, "params"? }`. Legacy files may use a three-element array `[op, source, at]`; readers accept both. New writers emit objects only.
 
-**`metadata`** — inline object when small (see [`MetadataLimitsV1`](../src/catalog/metadata.rs)). Shape: optional `file` attrs plus `datasets` map keyed by catalog name; each entry may include `dim_names`, `coords` (per-axis `labels`), and `attrs`. When too large, writers spill UTF-8 JSON to `metadata_spill` and set `"metadata_ref": { "offset", "len" }` in `history_json` (mutually exclusive with inline `metadata`).
+**`metadata`** — inline object when small (see [`MetadataLimitsV1`](../src/catalog/metadata.rs)). Shape: optional `file` attrs plus `datasets` map keyed by catalog name; each entry may include `dim_names`, `coords` (per-axis `labels`), and `attrs`. When too large, writers spill UTF-8 JSON to `metadata_spill` and set `"metadata_ref": { "offset", "len" }` in `history_json` (mutually exclusive with inline `metadata`). The spill is capped at 16 MiB; store-backed readers fetch the whole range and reject a larger one.
 
 **`zone_maps_ref` / `secondary_index_ref` (0.7.0)** — same `{ offset, len }` shape as `metadata_ref`. Only legal when `history_version = 2`. Spill order toward EOF is zone → index → metadata → `history_json`. See [`embedded_indexes.md`](embedded_indexes.md).
 

@@ -504,6 +504,22 @@ pub fn read_footer_blob(data: &[u8], flags: u32) -> Result<FooterBlobV1, Catalog
     Ok(blob)
 }
 
+/// Byte length of the footer JSON plus its tail, read from the tail alone.
+pub(crate) fn footer_json_and_tail_len(data: &[u8]) -> Result<Option<usize>, CatalogError> {
+    history_footer_len(data)
+}
+
+/// `metadata_ref` from the footer JSON, without reading the spilled bytes.
+pub(crate) fn footer_metadata_ref(data: &[u8]) -> Result<Option<MetadataBlobRefV1>, CatalogError> {
+    let Some(footer_len) = history_footer_len(data)? else {
+        return Ok(None);
+    };
+    let json_end = data.len() - HistoryFooterWireV1::DEFAULT.tail_len;
+    let wire: FooterBlobWire = serde_json::from_slice(&data[data.len() - footer_len..json_end])
+        .map_err(|_| CatalogError::InvalidWriteSpec("footer JSON parse"))?;
+    Ok(wire.metadata_ref)
+}
+
 fn read_metadata_spill(
     data: &[u8],
     spill: MetadataBlobRefV1,
