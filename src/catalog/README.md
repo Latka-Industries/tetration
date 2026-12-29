@@ -8,7 +8,7 @@ Spec: [`docs/layout_v1.md`](../../docs/layout_v1.md).
 
 | Type / fn             | Use                                                              |
 | --------------------- | ---------------------------------------------------------------- |
-| `TetWriterSession`    | Buffer datasets, `commit()` or `commit_with_fill()` → one `.tet` |
+| `TetWriterSession`    | Buffer datasets, `commit()` or `commit_with_fill()` → one `.tet`; both count fill values as nulls in zone maps |
 | `TetDatasetWrite`     | In-memory row-major tiles: `f32_row_major`, `f64_row_major`, `row_major(dtype, …)` |
 | `TetDatasetStreamSpec`| Streaming geometry: same builders, fill tiles at commit          |
 | `TetFile`             | Open for mmap; `summary()`, path, backing mmap                   |

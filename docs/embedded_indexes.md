@@ -103,6 +103,18 @@ A later cut **MAY** demote or drop required sidecars once embed verify is the pr
 
 Staging / shard writers still do **not** update indexes; seal (or convert/commit) remains the moment of truth.
 
+### Rebuilding zones from older streaming writes
+
+Through **0.8.3**, `TetWriterSession::commit_with_fill` in create mode built zone maps without the dataset fill value. In those files, `is_null` and `ne` filters can skip chunks that hold fill cells. This covers both streaming and in-memory datasets written by that call.
+
+Zone maps do not record which fill they were built with. A chunk whose fill cells sit between its minimum and maximum looks the same either way, so queries cannot reliably detect an affected file without rereading it. Rebuild the zones of any such file that declares a fill value:
+
+```bash
+tet index data.tet
+```
+
+Embedders can call `embed_indexes_in_tet(path, EMBEDDED_STANDALONE_GENERATION)`. This bug did not affect `commit` or append sessions, and sealing a package generation recomputes its zones.
+
 ## Verify
 
 | Check | Rule |

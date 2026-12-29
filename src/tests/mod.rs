@@ -74,6 +74,7 @@ mod store_prune;
 mod store_query;
 #[cfg(feature = "tetration-s3")]
 mod store_s3;
+mod stream_zone_fill;
 mod utils;
 mod variance_simd;
 mod verify;
