@@ -184,7 +184,7 @@ Convert **auto-embeds** zone maps + optional secondary indexes into the output `
 
 | Output | Behavior |
 | ------ | -------- |
-| Zarr directory / `.zarr` | Copies per-dataset **raw** or **zstd** chunk bytes; slash names → nested groups |
+| Zarr directory / `.zarr` | Copies per-dataset **raw** or **zstd** chunk bytes and pads partial edge chunks; slash names → nested groups |
 | `.h5` / `.hdf5` / … | Dense numeric HDF5 (`tetration-hdf5`); path must not exist |
 | `.nc` / `.netcdf` / … | Dense numeric NetCDF-4 (`tetration-netcdf`); carries `dim_names` when present |
 

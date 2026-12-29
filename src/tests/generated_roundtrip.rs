@@ -589,13 +589,9 @@ fn generated_zarr_imports_round_trip() {
         }
         check_import(&root, dir.path(), case.jobs, &want, &skipped);
 
-        // Export back to Zarr v3 and import again.
-        // Excluded: Zarr export copies partial edge chunks unpadded, and the default
-        // import then rejects them. Retiling first leaves one full chunk per array.
-        let whole = dir.path().join("whole.tet");
-        convert(&root, &whole, 1, false, true).unwrap();
+        // Export back to Zarr v3, keeping partial edge chunks, and import again.
         let exported = dir.path().join("out.zarr");
-        crate::export::export_tet_to_zarr(&whole, &exported).unwrap();
+        crate::export::export_tet_to_zarr(&dir.path().join("out.tet"), &exported).unwrap();
         let back = dir.path().join("back.tet");
         convert_to_tet(&exported, &back).unwrap();
         let back = Tet::open(&back);

@@ -1,5 +1,6 @@
 //! Export a `.tet` file to a Zarr v3 directory store.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,16 +10,21 @@ use serde_json::json;
 
 use crate::catalog::{
     CHUNK_PAYLOAD_CODEC_V1, CatalogError, ChunkIndexEntryV1, DatasetRecordV1, TetFileSummaryV1,
+    tile,
 };
 use crate::utils::dtype::ElementDtype;
 use crate::utils::zarr_dtype::element_dtype_zarr_v3_name;
 
 use super::common::{
     ExportError, ExportProgress, ExportReport, chunks_for_dataset, dataset_footer_attrs,
-    element_dtype, element_dtype_wire_label, finish_report, open_summary,
+    element_dtype, element_dtype_wire_label, finish_report, open_summary, shape_as_usize,
 };
 
 /// Export a mapped `.tet` to a Zarr v3 directory store.
+///
+/// Full chunks are copied as stored. Partial edge chunks are padded with the fill value (0)
+/// to the full chunk shape, and recompressed when the dataset uses zstd. A chunk axis longer
+/// than the array is trimmed to the array length.
 ///
 /// # Errors
 ///
@@ -102,7 +108,6 @@ fn export_dataset(
     summary: &TetFileSummaryV1,
 ) -> Result<(), ExportError> {
     let elem = element_dtype(ds)?;
-    let ndim = ds.shape.len();
     ensure_group_chain(store, &ds.name)?;
     let array_dir = array_dir_for_name(store, &ds.name);
     fs::create_dir_all(&array_dir)?;
@@ -121,11 +126,19 @@ fn export_dataset(
     }
 
     let attrs = dataset_export_attrs(summary, &ds.name, elem);
-    let meta = array_zarr_json(ds, elem, zstd, &attrs);
+    // An axis longer than the array still holds one chunk. Trimming it keeps the grid,
+    // avoids padding that axis, and matches the grid the importer expects.
+    let chunk_shape: Vec<u64> = ds
+        .chunk_shape
+        .iter()
+        .zip(&ds.shape)
+        .map(|(&c, &n)| c.min(n))
+        .collect();
+    let meta = array_zarr_json(ds, &chunk_shape, elem, zstd, &attrs);
     write_json_file(&array_dir.join("zarr.json"), &meta)?;
 
     for entry in chunks {
-        write_chunk_file(mmap, &array_dir, entry, ndim)?;
+        write_chunk_file(mmap, &array_dir, ds, &chunk_shape, elem, entry)?;
     }
     Ok(())
 }
@@ -148,6 +161,7 @@ fn dataset_export_attrs(
 
 fn array_zarr_json(
     ds: &DatasetRecordV1,
+    chunk_shape: &[u64],
     elem: ElementDtype,
     zstd: bool,
     attributes: &BTreeMap<String, serde_json::Value>,
@@ -175,7 +189,7 @@ fn array_zarr_json(
         "data_type": data_type,
         "chunk_grid": {
             "name": "regular",
-            "configuration": { "chunk_shape": ds.chunk_shape }
+            "configuration": { "chunk_shape": chunk_shape }
         },
         "chunk_key_encoding": {
             "name": "default",
@@ -191,9 +205,12 @@ fn array_zarr_json(
 fn write_chunk_file(
     mmap: &[u8],
     array_dir: &Path,
+    ds: &DatasetRecordV1,
+    chunk_shape: &[u64],
+    elem: ElementDtype,
     entry: &ChunkIndexEntryV1,
-    ndim: usize,
 ) -> Result<(), ExportError> {
+    let ndim = ds.shape.len();
     let start = usize_from_u64("payload_offset", entry.payload_offset)?;
     let end = start
         .checked_add(usize_from_u64("stored_byte_len", entry.stored_byte_len)?)
@@ -212,6 +229,20 @@ fn write_chunk_file(
         }));
     }
 
+    let extent = tile::tile_extent(&ds.shape, &ds.chunk_shape, &entry.chunk_index[..ndim], ndim);
+    let payload = if extent == chunk_shape {
+        Cow::Borrowed(payload)
+    } else {
+        let raw = CHUNK_PAYLOAD_CODEC_V1.decode_tile_payload(
+            payload,
+            entry.raw_byte_len,
+            entry.stored_byte_len,
+            entry.codec,
+        )?;
+        let padded = pad_tile(&raw, &extent, chunk_shape, elem)?;
+        Cow::Owned(CHUNK_PAYLOAD_CODEC_V1.encode_tile_payload(entry.codec, padded)?)
+    };
+
     let mut path = array_dir.join("c");
     for d in 0..ndim {
         path.push(entry.chunk_index[d].to_string());
@@ -221,6 +252,55 @@ fn write_chunk_file(
     }
     fs::write(&path, payload)?;
     Ok(())
+}
+
+/// Place a row-major partial tile at the origin of a full-size chunk.
+///
+/// Cells outside the tile stay zero, which is the `fill_value` written to `zarr.json`.
+fn pad_tile(
+    raw: &[u8],
+    extent: &[u64],
+    chunk_shape: &[u64],
+    elem: ElementDtype,
+) -> Result<Vec<u8>, ExportError> {
+    let byte_len = |shape: &[u64]| {
+        elem.tensor_bytes_for_shape(shape)
+            .ok_or(CatalogError::InvalidWriteSpec("chunk byte length overflow"))
+    };
+    let expect = byte_len(extent)?;
+    if raw.len() as u64 != expect {
+        return Err(ExportError::Catalog(CatalogError::DecodedLengthMismatch {
+            decoded: raw.len(),
+            raw: expect,
+        }));
+    }
+    let full_len = usize_from_u64("chunk_bytes", byte_len(chunk_shape)?)?;
+    let mut full = vec![0u8; full_len];
+
+    let extent = shape_as_usize(extent)?;
+    let chunk = shape_as_usize(chunk_shape)?;
+    let (Some((&row, outer)), Some((&full_row, _))) = (extent.split_last(), chunk.split_last())
+    else {
+        return Ok(full);
+    };
+    let row_bytes = row * elem.elem_size();
+    let stride = full_row * elem.elem_size();
+    if row_bytes == 0 {
+        return Ok(full);
+    }
+    let mut at = vec![0usize; outer.len()];
+    for src in raw.chunks_exact(row_bytes) {
+        let dst = at.iter().zip(&chunk).fold(0, |acc, (&i, &n)| acc * n + i) * stride;
+        full[dst..dst + row_bytes].copy_from_slice(src);
+        for (i, &n) in at.iter_mut().zip(outer).rev() {
+            *i += 1;
+            if *i < n {
+                break;
+            }
+            *i = 0;
+        }
+    }
+    Ok(full)
 }
 
 fn ensure_group_chain(store: &Path, catalog_name: &str) -> Result<(), ExportError> {

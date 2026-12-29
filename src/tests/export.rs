@@ -2,7 +2,12 @@
 
 use super::convert::{materialize_dataset_le_bytes, small_zarr, zarr_array_le_bytes};
 use super::verify::assert_tet_verify_ok;
-use crate::catalog::read_tet_summary_v1;
+use std::path::Path;
+
+use crate::catalog::{
+    CHUNK_PAYLOAD_CODEC_V1, DATASET_DTYPE_TAG_V1, TetDatasetWrite, TetWriterSession,
+    read_tet_summary_v1,
+};
 use crate::convert::convert_zarr_to_tet_with_progress;
 use crate::export::export_tet_to_zarr;
 use crate::layout::mmap_file_read;
@@ -61,6 +66,87 @@ fn export_preserves_logical_f32_after_convert() {
     assert_eq!(got, want);
     let summary = read_tet_summary_v1(&mmap).unwrap();
     assert_eq!(summary.datasets.len(), 4);
+}
+
+/// Write one `i32` dataset whose cells count up from 1, and return its bytes.
+fn write_counting_tet(path: &Path, shape: &[u64], chunk: &[u64], codec: u32) -> Vec<u8> {
+    let n = i32::try_from(shape.iter().product::<u64>()).unwrap();
+    let data: Vec<u8> = (1..=n).flat_map(i32::to_le_bytes).collect();
+    let mut ds =
+        TetDatasetWrite::row_major("a", DATASET_DTYPE_TAG_V1.i32, shape, chunk, data.clone())
+            .unwrap();
+    ds.chunk_codec = codec;
+    let mut session = TetWriterSession::create(path);
+    session.push_dataset(ds).unwrap();
+    session.commit().unwrap();
+    data
+}
+
+#[test]
+fn export_zarr_pads_partial_edge_chunks() {
+    // 1-D, 2-D, 3-D, only the outer axis partial, and a chunk larger than the array.
+    let cases: [(&[u64], &[u64]); 6] = [
+        (&[7], &[3]),
+        (&[5, 7], &[2, 3]),
+        (&[3, 5, 4], &[2, 3, 3]),
+        (&[5, 4], &[2, 2]),
+        (&[2, 3], &[4, 5]),
+        (&[2, 5], &[4, 2]),
+    ];
+    for codec in [CHUNK_PAYLOAD_CODEC_V1.raw, CHUNK_PAYLOAD_CODEC_V1.zstd] {
+        for (shape, chunk) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let tet = dir.path().join("in.tet");
+            let want = write_counting_tet(&tet, shape, chunk, codec);
+            let store = dir.path().join("out.zarr");
+            export_tet_to_zarr(&tet, &store).unwrap();
+
+            let fitted: u64 = chunk.iter().zip(shape).map(|(&c, &n)| c.min(n)).product();
+            let cells = usize::try_from(fitted).unwrap();
+            let summary = read_tet_summary_v1(&std::fs::read(&tet).unwrap()).unwrap();
+            let mut nonzero = 0;
+            for entry in &summary.chunks {
+                let mut path = store.join("a").join("c");
+                for i in &entry.chunk_index[..shape.len()] {
+                    path.push(i.to_string());
+                }
+                let mut bytes = std::fs::read(path).unwrap();
+                if CHUNK_PAYLOAD_CODEC_V1.is_zstd(codec) {
+                    bytes = zstd::decode_all(bytes.as_slice()).unwrap();
+                }
+                assert_eq!(bytes.len(), cells * 4, "{shape:?} / {chunk:?}");
+                nonzero += bytes
+                    .chunks_exact(4)
+                    .filter(|cell| cell.iter().any(|&b| b != 0))
+                    .count();
+            }
+            assert_eq!(nonzero * 4, want.len(), "padding must be zero");
+
+            let back = dir.path().join("back.tet");
+            crate::convert::convert_to_tet(&store, &back).unwrap();
+            let got = materialize_dataset_le_bytes(&std::fs::read(&back).unwrap(), "a");
+            assert_eq!(got, want, "{shape:?} / {chunk:?}");
+        }
+    }
+}
+
+#[test]
+fn export_zarr_places_edge_rows_in_the_full_chunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let tet = dir.path().join("in.tet");
+    // Rows [1 2 3], [4 5 6], [7 8 9] in 2x2 chunks.
+    write_counting_tet(&tet, &[3, 3], &[2, 2], CHUNK_PAYLOAD_CODEC_V1.raw);
+    let store = dir.path().join("out.zarr");
+    export_tet_to_zarr(&tet, &store).unwrap();
+    for (key, cells) in [
+        ("0/0", [1i32, 2, 4, 5]),
+        ("0/1", [3, 0, 6, 0]),
+        ("1/0", [7, 8, 0, 0]),
+        ("1/1", [9, 0, 0, 0]),
+    ] {
+        let want: Vec<u8> = cells.iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(std::fs::read(store.join("a/c").join(key)).unwrap(), want);
+    }
 }
 
 #[cfg(feature = "tetration-hdf5")]
