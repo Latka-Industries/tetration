@@ -117,3 +117,93 @@ fn float_literals_round_trip_exactly() {
         }
     }
 }
+
+fn parse_error(json: &str) -> String {
+    match parse_query_json(json) {
+        Err(crate::query::TetError::Validation(msg)) => msg,
+        other => panic!("{json}: expected a validation error, got {other:?}"),
+    }
+}
+
+#[test]
+fn unknown_operation_options_are_rejected() {
+    for (op, body) in [
+        ("quantile", r#""q":0.5,"axies":[0]"#),
+        ("histogram", r#""bins":2,"axies":[0]"#),
+        ("null_count", r#""axies":[0]"#),
+        ("transform", r#""method":"zscore","axies":[0]"#),
+        ("sum", r#""axis":0,"axies":[0]"#),
+    ] {
+        let expected = format!("unknown field `{op}.axies`");
+        let err = parse_error(&format!(r#"{{"dataset":"a","{op}":{{{body}}}}}"#));
+        assert!(err.contains(&expected), "{err}");
+        let err = parse_error(&format!(
+            r#"{{"dataset":"a","pipeline":[{{"{op}":{{{body}}}}}]}}"#
+        ));
+        assert!(err.contains(&expected), "{err}");
+    }
+    // Options of one operation are unknown on another.
+    parse_error(r#"{"dataset":"a","quantile":{"q":0.5,"bins":2}}"#);
+    parse_error(r#"{"dataset":"a","sum":{"axis":0,"q":0.5}}"#);
+}
+
+#[test]
+fn conflicting_axis_options_are_rejected() {
+    for json in [
+        r#"{"dataset":"a","quantile":{"q":0.5,"axis":0,"axes":[1]}}"#,
+        r#"{"dataset":"a","sum":{"axis":0,"axes":[1]}}"#,
+    ] {
+        let err = parse_error(json);
+        assert!(err.contains("not both"), "{err}");
+    }
+}
+
+#[test]
+fn mistyped_operation_options_are_rejected() {
+    for bad in [r#""0""#, "true", "null", "[0]", "{}"] {
+        for (op, body, field) in [
+            ("quantile", format!(r#""q":{bad}"#), "q"),
+            ("histogram", format!(r#""bins":{bad}"#), "bins"),
+            (
+                "histogram",
+                format!(r#""bins":2,"min":{bad},"max":1"#),
+                "min",
+            ),
+            (
+                "histogram",
+                format!(r#""bins":2,"min":0,"max":{bad}"#),
+                "max",
+            ),
+            ("null_count", format!(r#""fill":{bad}"#), "fill"),
+        ] {
+            let err = parse_error(&format!(r#"{{"dataset":"a","{op}":{{{body}}}}}"#));
+            assert!(err.contains(&format!("`{op}.{field}` must be")), "{err}");
+        }
+    }
+    let err = parse_error(r#"{"dataset":"a","transform":{"method":1}}"#);
+    assert!(err.contains("`transform.method` must be"), "{err}");
+    let err = parse_error(r#"{"dataset":"a","quantile":{}}"#);
+    assert!(err.contains("`quantile.q` is required"), "{err}");
+    assert!(
+        crate::query::parse_query_toml("dataset = \"a\"\nnull_count = { fill = nan }").is_err()
+    );
+}
+
+#[test]
+fn spill_with_a_reduction_is_rejected() {
+    for json in [
+        r#"{"dataset":"a","sum":[],"spill":"x.bin"}"#,
+        r#"{"dataset":"a","median":0,"spill":"x.bin"}"#,
+        r#"{"dataset":"a","group_by":[0],"sum":[],"spill":"x.bin"}"#,
+        r#"{"dataset":"a","pipeline":[{"sum":[]},{"spill":"x.bin"}]}"#,
+    ] {
+        let doc = parse_query_json(json).unwrap();
+        match validate_query(&doc) {
+            Err(crate::query::TetError::Validation(msg)) => {
+                assert!(msg.contains("`spill`"), "{msg}");
+            }
+            other => panic!("{json}: expected a validation error, got {other:?}"),
+        }
+    }
+    round_trip(r#"{"dataset":"a","pipeline":[{"select":[{}]},{"spill":"x.bin"}]}"#);
+}
