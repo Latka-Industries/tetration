@@ -29,6 +29,7 @@ mod cli_convert;
 mod cli_history;
 mod cli_info;
 mod cli_output;
+mod cli_output_results;
 mod cli_package;
 mod cli_run;
 mod cli_semantics;

@@ -84,7 +84,7 @@ Example files: [`fixtures/jobs/`](../fixtures/jobs/).
 
 Field names mirror the CLI flags (`--dry-run` → `dry_run`). Booleans default to `false`, except `quiet` on `info` / `verify` / `query` (see below).
 
-**`quiet` defaults are job-specific.** For **`info`**, **`verify`**, and **`query`** only, an omitted `quiet` means **quiet** (one-line summary) so job logs stay short. `quiet = false` restores the full text the CLI prints. `json = true` (info / verify) or an explicit `format = "…"` (query) always wins over the quiet default, and `quiet = true` together with `json` / `format` is still a conflict. Every other op keeps `quiet = false` as the default (ingest, publish, compact, index, pack, gc: notes are printed unless you set `quiet = true`).
+**`quiet` defaults are job-specific.** For **`info`**, **`verify`**, and **`query`** only, an omitted `quiet` means **quiet** (one-line summary) so job logs stay short. For `query` this is the same line `tet query -q` prints, including matrix results, `align` outcomes, and output file paths. `quiet = false` restores the full text the CLI prints. `json = true` (info / verify) or an explicit `format = "…"` (query) always wins over the quiet default, and `quiet = true` together with `json` / `format` is still a conflict. Every other op keeps `quiet = false` as the default (ingest, publish, compact, index, pack, gc: notes are printed unless you set `quiet = true`).
 
 | `op`                      | Fields (besides `op`)                                                                                       | CLI                    |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------- |

@@ -1,7 +1,8 @@
 //! Quiet one-line `tet query` stdout formatting.
 
 use crate::query::types::{
-    DatasetResolution, Operation, QueryExecutionPreview, QueryResponse, ReadPlan, TransformMethod,
+    AlignmentResult, DatasetResolution, Operation, QueryExecutionPreview, QueryResponse, ReadPlan,
+    TransformMethod,
 };
 
 use super::format_num::{
@@ -17,6 +18,9 @@ pub(super) fn format_quiet_line(response: &QueryResponse) -> Result<String, Stri
     }
 
     if let Some(ex) = response.execution.as_ref() {
+        if let Some(alignment) = ex.alignment.as_ref() {
+            return Ok(alignment_quiet_line(&response.dataset, alignment, ex));
+        }
         if let Some(op) = response.operation.as_ref() {
             return operation_quiet_line(&response.dataset, op, ex);
         }
@@ -95,18 +99,55 @@ fn plan_quiet_line(dataset: &str, plan: &ReadPlan) -> String {
     parts.join(" ")
 }
 
+/// `mismatched=[…]` lists the failed axes; reasons contain spaces, which the job kv view splits on.
+fn alignment_quiet_line(
+    dataset: &str,
+    alignment: &AlignmentResult,
+    ex: &QueryExecutionPreview,
+) -> String {
+    let axes: Vec<String> = alignment.axes.iter().map(|a| a.axis.clone()).collect();
+    let mut parts = vec![
+        quiet_prefix(dataset),
+        "status=ok".to_string(),
+        "op=align".to_string(),
+        format!("with={}", alignment.with),
+        format!("axes={}", fmt_axes(&axes)),
+        format!("aligned={}", alignment.aligned),
+    ];
+    let mismatched: Vec<String> = alignment
+        .axes
+        .iter()
+        .filter(|a| !a.ok)
+        .map(|a| a.axis.clone())
+        .collect();
+    if !mismatched.is_empty() {
+        parts.push(format!("mismatched={}", fmt_axes(&mismatched)));
+    }
+    if let Some(strategy) = ex.memory_strategy {
+        parts.push(format!("memory_strategy={strategy}"));
+    }
+    parts.join(" ")
+}
+
+/// `spill=` / `spill_bytes=` tags for a durable spill or transform output file.
+fn spill_tags(ex: &QueryExecutionPreview) -> Vec<String> {
+    let mut tags = Vec::new();
+    if let Some(path) = ex.spill_f32_path.as_deref() {
+        tags.push(format!("spill={path}"));
+        if let Some(bytes) = ex.spill_f32_bytes {
+            tags.push(format!("spill_bytes={bytes}"));
+        }
+    }
+    tags
+}
+
 fn preview_quiet_line(dataset: &str, ex: &QueryExecutionPreview) -> String {
     let mut parts = vec![
         quiet_prefix(dataset),
         "status=preview".to_string(),
         format!("read_bytes={}", ex.total_bytes_read_from_disk),
     ];
-    if let Some(path) = ex.spill_f32_path.as_deref() {
-        parts.push(format!("spill={path}"));
-        if let Some(bytes) = ex.spill_f32_bytes {
-            parts.push(format!("spill_bytes={bytes}"));
-        }
-    }
+    parts.extend(spill_tags(ex));
     if let Some(strategy) = ex.memory_strategy {
         parts.push(format!("memory_strategy={strategy}"));
     }
@@ -274,6 +315,7 @@ fn scalar_operation_quiet_line(
     if let Some(n) = ex.group_count {
         parts.push(format!("group_count={n}"));
     }
+    parts.extend(spill_tags(ex));
     if let Some(strategy) = ex.memory_strategy {
         parts.push(format!("memory_strategy={strategy}"));
     }
@@ -296,14 +338,23 @@ fn partial_operation_quiet_line(
     if let Some(shape) = ex.operation_reduced_shape.as_ref() {
         parts.push(format!("reduced_shape={}", fmt_shape(shape)));
     }
-    let values = partial_operation_values(op, ex)?;
-    parts.push(format!("values={values}"));
+    if matches!(
+        op,
+        Operation::Covariance { .. } | Operation::Correlation { .. }
+    ) {
+        let (_, matrix) = quiet_covariance_correlation_matrix(op, ex)?;
+        parts.push(matrix);
+    } else {
+        let values = partial_operation_values(op, ex)?;
+        parts.push(format!("values={values}"));
+    }
     if let Some(n) = ex.operation_element_count {
         parts.push(format!("elements={n}"));
     }
     if let Some(n) = ex.group_count {
         parts.push(format!("group_count={n}"));
     }
+    parts.extend(spill_tags(ex));
     if let Some(strategy) = ex.memory_strategy {
         parts.push(format!("memory_strategy={strategy}"));
     }
@@ -674,10 +725,11 @@ fn scalar_operation_display_special(
     }
 }
 
-fn quiet_covariance_correlation_matrix(
+/// `(order, row-major matrix)` of a covariance or correlation result.
+pub(super) fn covariance_correlation_matrix<'a>(
     op: &Operation,
-    ex: &QueryExecutionPreview,
-) -> Result<(&'static str, String), String> {
+    ex: &'a QueryExecutionPreview,
+) -> Result<(u64, &'a [f64]), String> {
     let label = op.wire_key();
     let (order, matrix) = match op {
         Operation::Covariance { .. } => (
@@ -692,8 +744,16 @@ fn quiet_covariance_correlation_matrix(
     };
     let order = order.ok_or_else(|| missing_field(&format!("operation_{label}_order")))?;
     let mat = matrix.ok_or_else(|| missing_field(&format!("operation_{label}")))?;
+    Ok((order, mat))
+}
+
+fn quiet_covariance_correlation_matrix(
+    op: &Operation,
+    ex: &QueryExecutionPreview,
+) -> Result<(&'static str, String), String> {
+    let (order, mat) = covariance_correlation_matrix(op, ex)?;
     Ok((
-        label,
+        op.wire_key(),
         format!(
             "order={order} matrix={}",
             fmt_f64_list(mat, QUIET_VEC_INLINE_MAX)
@@ -784,10 +844,9 @@ pub(super) fn partial_operation_values(
             "operation_reduced_histogram_counts",
             ex.operation_reduced_histogram_counts.as_ref(),
         ),
-        Operation::Covariance { .. } | Operation::Correlation { .. } => Err(
-            "covariance/correlation are not partial-axis reductions (use rank-2 selection)"
-                .to_string(),
-        ),
+        Operation::Covariance { .. } | Operation::Correlation { .. } => {
+            quiet_covariance_correlation_matrix(op, ex).map(|(_, matrix)| matrix)
+        }
         Operation::NanMean { .. } => quiet_reduced_f64(
             "operation_reduced_nan_mean",
             ex.operation_reduced_nan_mean.as_ref(),

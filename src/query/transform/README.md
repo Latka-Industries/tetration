@@ -43,5 +43,5 @@ Division by zero or invalid `sqrt` shift yields **NaN** and records a warning in
 
 - Uses `engine` budget + spill policy
 - Dtype paths via `dispatch.rs`
-- CLI preview: `cli/output/quiet.rs`, `stats.rs`
+- CLI preview: `cli/output/quiet.rs`, `stats.rs`, `table.rs` (each reports the spill or sidecar path)
 - Docs: [`docs/query_engine.md`](../../../docs/query_engine.md#embedder-dense-export)

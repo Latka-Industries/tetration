@@ -19,6 +19,10 @@
 - `materialize_query_transform_ram` and `execute_sharded_tier_c_multiprocess` accept axis names such as `"t"`.
 - Transform statistics now use only finite cells, so one NaN or infinity no longer wipes out `zscore`, `center`, `scale`, `l1`, or `l2` output.
 - Filtered `softmax` no longer counts rejected cells, and spilled transforms write NaN for chunks a filter skipped.
+- `covariance` and `correlation` results now print in quiet, table, and default job output (THI-911).
+- `--format table` previews of 2D data build only the rows and columns that hold shown values (THI-911).
+- Quiet, table, and default job output now show where a transform wrote its spill or sidecar file (THI-911).
+- Quiet, table, and default job output now report whether `align` found the datasets aligned (THI-911).
 - Filtered reductions no longer fail when a filter skips the leading chunks or every chunk.
 - Fill values, `eq`, and `ne` on `f32` / `f16` now match at the stored precision, so `0.1` finds `0.1`. Equality also treats `-0.0` as `0`.
 - Zone maps no longer skip matching chunks when an integer fill is written like `"99.0"`, and indexes no longer drop `eq` matches for 64-bit integers at or above 2^53.

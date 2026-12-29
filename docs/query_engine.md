@@ -257,6 +257,13 @@ Public re-exports are wired in [`engine/mod.rs`](../src/query/engine/mod.rs) and
 - **`full` / `json`** — serialize the full envelope (pretty vs compact). Use for debugging, golden tests, and tools that need `read_plan.chunks[]`.
 - **`stats`** — [`stats.rs`](../src/query/cli/output/stats.rs) projects catalog/read*plan summaries and execution I/O + `operation*\*` fields; omits chunk rows and preview arrays.
 - **`quiet`** — [`quiet.rs`](../src/query/cli/output/quiet.rs) prints a single `key=value` line; partial-axis reductions include reduced shape + sample values. Plan-only and unmatched-dataset cases still emit a short line.
+- **`table`** — [`table.rs`](../src/query/cli/output/table.rs) prints a query summary, the result, and up to 16 preview values. A 2D preview grid holds only the rows and columns those values reach.
+
+Shared by `quiet` (also the default for job `query` steps) and `table`:
+
+- `covariance` / `correlation`: quiet prints `order=N matrix=[…]` in row-major order. Table draws the grid, limited to its top-left 16×16 corner.
+- Spill and transform output files: quiet prints `spill=PATH spill_bytes=N`. Table prints the full path as `spill_path`.
+- `align`: quiet prints `op=align with=… axes=[…] aligned=true|false`, plus `mismatched=[…]` for failed axes. Table adds each axis's extents and mismatch reason.
 
 Implement new presentation in **`src/query/cli/output/`**; keep planning/execution in **`engine/`**.
 
