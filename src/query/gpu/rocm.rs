@@ -12,14 +12,8 @@ use std::sync::{Mutex, OnceLock};
 
 use libloading::Library;
 
-use super::GPU_VRAM_BUFFER_FRACTION;
-use super::kernels::{BLOCK_THREADS, KERNEL_SRC};
+use super::kernels::{BLOCK_THREADS, KERNEL_SRC, MAX_ELEMENTS, exceeds_budget, grid_dim};
 use crate::query::fold::reduction::{ReductionKind, ScalarReductionResult};
-
-/// Upper bound on blocks per launch; each thread then strides over several elements.
-const MAX_BLOCKS: u32 = 1024;
-/// Keeps the kernels' `int` loop index from overflowing on the last stride.
-const MAX_ELEMENTS: usize = (i32::MAX as usize) - (MAX_BLOCKS * BLOCK_THREADS) as usize;
 
 const HIP_SUCCESS: c_int = 0;
 const HIPRTC_SUCCESS: c_int = 0;
@@ -360,15 +354,6 @@ impl Device {
     }
 }
 
-fn grid_dim(n: u32) -> u32 {
-    n.div_ceil(BLOCK_THREADS).clamp(1, MAX_BLOCKS)
-}
-
-fn exceeds_budget(logical_bytes: usize, free: usize) -> bool {
-    let limit = ((free as f64) * GPU_VRAM_BUFFER_FRACTION) as u64;
-    logical_bytes as u64 > limit || logical_bytes / size_of::<f32>() > MAX_ELEMENTS
-}
-
 fn with_device<R>(
     device_index: usize,
     f: impl FnOnce(&Device) -> Result<R, String>,
@@ -446,19 +431,5 @@ mod tests {
     fn missing_hip_library_is_an_error() {
         let missing = [PathBuf::from("libtetration-no-such-hip.so")];
         assert!(Runtime::load(&missing, &missing).is_err());
-    }
-
-    #[test]
-    fn budget_uses_free_memory_and_index_limit() {
-        assert!(!exceeds_budget(800, 1000));
-        assert!(exceeds_budget(900, 1000));
-        assert!(exceeds_budget((MAX_ELEMENTS + 1) * 4, usize::MAX));
-    }
-
-    #[test]
-    fn grid_is_bounded() {
-        assert_eq!(grid_dim(1), 1);
-        assert_eq!(grid_dim(257), 2);
-        assert_eq!(grid_dim(u32::MAX), MAX_BLOCKS);
     }
 }
