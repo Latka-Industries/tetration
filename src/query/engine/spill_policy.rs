@@ -1,25 +1,31 @@
 //! Host-controlled spill path allowlist (not set from query JSON).
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::query::types::TetError;
+use crate::utils::fs_device;
 
 /// Allowed directory roots for query JSON `spill` paths.
 ///
 /// Default policy (see [`Self::default_for_tet`]): `.tet` parent directory plus OS cache/scratch
-/// locations. Relative spill handles resolve against the `.tet` parent directory.
+/// locations. Relative spill handles resolve against the `.tet` parent directory, or against
+/// the directory holding the `.tet.d` package when the source is inside one.
 #[derive(Debug, Clone)]
 pub struct SpillPathAllowlist {
     roots: Vec<PathBuf>,
     relative_base: PathBuf,
+    /// Source paths that output must never replace.
+    sources: Vec<PathBuf>,
 }
 
 impl SpillPathAllowlist {
     /// Build the default allowlist for a query against `tet_path`.
     ///
     /// Roots: canonical `.tet` parent, platform cache dirs ([`platform_cache_roots`]), then
-    /// `extra_roots` from `--spill-allow` (union, deduped).
+    /// `extra_roots` from `--spill-allow` (union, deduped). When `tet_path` is inside a `.tet.d`
+    /// package, the directory holding that package takes the place of the `.tet` parent.
+    /// [`Self::validate`] refuses `tet_path` itself as an output.
     ///
     /// # Errors
     ///
@@ -28,7 +34,15 @@ impl SpillPathAllowlist {
         tet_path: &Path,
         extra_roots: impl IntoIterator<Item = PathBuf>,
     ) -> Result<Self, TetError> {
-        let relative_base = tet_parent_dir(tet_path)?;
+        let mut relative_base = tet_parent_dir(tet_path)?;
+        let package = enclosing_package(&relative_base).or_else(|| {
+            std::fs::canonicalize(&relative_base)
+                .ok()
+                .and_then(|dir| enclosing_package(&dir))
+        });
+        if let Some(outside) = package.as_deref().and_then(Path::parent) {
+            relative_base = outside.to_path_buf();
+        }
         let mut roots = Vec::new();
         push_root(&mut roots, &relative_base)?;
         for r in platform_cache_roots() {
@@ -40,6 +54,7 @@ impl SpillPathAllowlist {
         Ok(Self {
             roots,
             relative_base,
+            sources: vec![tet_path.to_path_buf()],
         })
     }
 
@@ -49,7 +64,18 @@ impl SpillPathAllowlist {
         Self {
             roots: roots.into_iter().collect(),
             relative_base,
+            sources: Vec::new(),
         }
+    }
+
+    /// Copy of this allowlist that also protects `tet_path`, or `None` when it already does.
+    pub(crate) fn protecting(&self, tet_path: &Path) -> Option<Self> {
+        if self.sources.iter().any(|s| s == tet_path) {
+            return None;
+        }
+        let mut copy = self.clone();
+        copy.sources.push(tet_path.to_path_buf());
+        Some(copy)
     }
 
     /// True when no spill roots were configured.
@@ -72,7 +98,7 @@ impl SpillPathAllowlist {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let file_name = format!("spill-{pid}-{nanos}.bin");
+        let file_name = format!("spill-{pid}-{nanos}-{}.bin", next_temp_id());
 
         for root in platform_cache_roots() {
             if let Ok(path) = try_allocate_temp_in_root(&root, &file_name) {
@@ -101,7 +127,7 @@ impl SpillPathAllowlist {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let file_name = format!("sidecar-draft-{pid}-{nanos}.tet");
+        let file_name = format!("sidecar-draft-{pid}-{nanos}-{}.tet", next_temp_id());
 
         for root in platform_cache_roots() {
             if let Ok(path) = try_allocate_temp_in_root(&root, &file_name) {
@@ -120,23 +146,108 @@ impl SpillPathAllowlist {
 
     /// Resolve `path` (relative to [`.tet` parent](Self::default_for_tet)) and ensure it lies under a root.
     ///
+    /// Missing parent directories are created only after every check passes.
+    ///
     /// # Errors
     ///
-    /// Returns [`TetError::Validation`] when resolution fails or the path is outside all roots.
+    /// Returns [`TetError::Validation`] when resolution fails, the path is outside all roots,
+    /// or it names the source `.tet`, a location inside a `.tet.d` package, or a symlink.
     pub fn validate(&self, path: &Path) -> Result<PathBuf, TetError> {
-        let resolved = resolve_spill_path(path, &self.relative_base)?;
+        let (mut resolved, missing) = resolve_spill_path(path, &self.relative_base)?;
+        self.check(path, &resolved)?;
+        if missing && let (Some(parent), Some(name)) = (resolved.parent(), resolved.file_name()) {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                TetError::Validation(format!(
+                    "spill path parent {} could not be created: {e}",
+                    parent.display()
+                ))
+            })?;
+            let created = std::fs::canonicalize(parent).map_err(|e| {
+                TetError::Validation(format!(
+                    "spill path parent {} could not be canonicalized: {e}",
+                    parent.display()
+                ))
+            })?;
+            resolved = created.join(name);
+            self.check(path, &resolved)?;
+        }
+        Ok(resolved)
+    }
+
+    fn check(&self, path: &Path, resolved: &Path) -> Result<(), TetError> {
+        let mut allowed = false;
         for root in &self.roots {
-            let root_canon = canonicalize_root(root)?;
-            if resolved.starts_with(&root_canon) {
-                return Ok(resolved);
+            if resolved.starts_with(canonicalize_root(root)?) {
+                allowed = true;
+                break;
             }
         }
-        Err(TetError::Validation(format!(
-            "spill path {} is not under an allowed root (.tet directory, platform cache, or --spill-allow); resolved to {}",
-            path.display(),
-            resolved.display()
-        )))
+        if !allowed {
+            return Err(TetError::Validation(format!(
+                "spill path {} is not under an allowed root (.tet directory, platform cache, or --spill-allow); resolved to {}",
+                path.display(),
+                resolved.display()
+            )));
+        }
+        if self.sources.iter().any(|s| is_source(resolved, s)) {
+            return Err(TetError::Validation(format!(
+                "spill path {} would overwrite the source `.tet`; choose another output path",
+                path.display()
+            )));
+        }
+        if let Some(package) = resolved.parent().and_then(enclosing_package) {
+            return Err(TetError::Validation(format!(
+                "spill path {} is inside `.tet.d` package {}; choose an output path outside the package",
+                path.display(),
+                package.display()
+            )));
+        }
+        if std::fs::symlink_metadata(resolved).is_ok_and(|m| m.is_symlink()) {
+            return Err(TetError::Validation(format!(
+                "spill path {} is a symlink; refusing to write through it",
+                path.display()
+            )));
+        }
+        Ok(())
     }
+}
+
+/// Whether `resolved` (canonical parent + file name) names the source file or its directory entry.
+fn is_source(resolved: &Path, source: &Path) -> bool {
+    let Ok(source) = std::path::absolute(source) else {
+        return false;
+    };
+    if let (Some(parent), Some(name)) = (source.parent(), source.file_name())
+        && let Ok((parent, _)) = resolve_dir(parent)
+        && parent.join(name) == resolved
+    {
+        return true;
+    }
+    if std::fs::symlink_metadata(resolved).is_err() {
+        return false;
+    }
+    let same = |s: &Path| {
+        std::fs::canonicalize(s).is_ok_and(|c| c == resolved) || fs_device::same_file(s, resolved)
+    };
+    same(&source)
+        || (is_package(&source)
+            && crate::catalog::resolve_tet_read_path(&source).is_ok_and(|p| same(&p)))
+}
+
+fn is_package(dir: &Path) -> bool {
+    let protocol = dir.join("PROTOCOL");
+    protocol.is_file()
+        && std::fs::read(protocol)
+            .is_ok_and(|b| serde_json::from_slice::<crate::catalog::PackageProtocol>(&b).is_ok())
+}
+
+/// Outermost `.tet.d` package that is `dir` or contains it.
+pub(crate) fn enclosing_package(dir: &Path) -> Option<PathBuf> {
+    let dir = std::path::absolute(dir).ok()?;
+    dir.ancestors()
+        .filter(|a| is_package(a))
+        .last()
+        .map(Path::to_path_buf)
 }
 
 fn tet_parent_dir(tet_path: &Path) -> Result<PathBuf, TetError> {
@@ -166,12 +277,18 @@ fn try_push_root(roots: &mut Vec<PathBuf>, canon: &Path) {
     }
 }
 
+/// Keeps temp names unique when two threads read the same clock value.
+fn next_temp_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 fn try_allocate_temp_in_root(root: &Path, file_name: &str) -> Result<PathBuf, TetError> {
-    if std::fs::create_dir_all(root).is_err() {
+    if enclosing_package(root).is_some() || std::fs::create_dir_all(root).is_err() {
         return Err(TetError::Validation("temp spill root not writable".into()));
     }
     let path = root.join(file_name);
-    std::fs::File::create(&path).map_err(|e| {
+    std::fs::File::create_new(&path).map_err(|e| {
         TetError::Validation(format!(
             "temp spill path {} could not be created: {e}",
             path.display()
@@ -204,7 +321,8 @@ fn canonicalize_root(path: &Path) -> Result<PathBuf, TetError> {
     }
 }
 
-fn resolve_spill_path(path: &Path, relative_base: &Path) -> Result<PathBuf, TetError> {
+/// Resolve without touching the filesystem. The flag is `true` when parents are missing.
+fn resolve_spill_path(path: &Path, relative_base: &Path) -> Result<(PathBuf, bool), TetError> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -217,25 +335,41 @@ fn resolve_spill_path(path: &Path, relative_base: &Path) -> Result<PathBuf, TetE
     let file_name = abs.file_name().ok_or_else(|| {
         TetError::Validation("spill path must name a file, not a directory".into())
     })?;
-    let parent_canon = if parent.exists() {
-        std::fs::canonicalize(parent).map_err(|e| {
-            TetError::Validation(format!("spill path parent {}: {e}", parent.display()))
-        })?
-    } else {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            TetError::Validation(format!(
-                "spill path parent {} could not be created: {e}",
-                parent.display()
-            ))
-        })?;
-        std::fs::canonicalize(parent).map_err(|e| {
-            TetError::Validation(format!(
-                "spill path parent {} could not be canonicalized: {e}",
-                parent.display()
-            ))
-        })?
-    };
-    Ok(parent_canon.join(file_name))
+    let (parent_canon, missing) = resolve_dir(parent).map_err(|e| {
+        TetError::Validation(format!("spill path parent {}: {e}", parent.display()))
+    })?;
+    Ok((parent_canon.join(file_name), missing))
+}
+
+/// Canonical form of `dir`, extending its deepest existing ancestor over missing components.
+fn resolve_dir(dir: &Path) -> std::io::Result<(PathBuf, bool)> {
+    let dir = std::path::absolute(dir)?;
+    let mut existing = dir.as_path();
+    while std::fs::symlink_metadata(existing).is_err() {
+        match existing.parent() {
+            Some(up) => existing = up,
+            None => break,
+        }
+    }
+    let mut out = std::fs::canonicalize(existing)?;
+    let rest = dir.strip_prefix(existing).unwrap_or(Path::new(""));
+    for component in rest.components() {
+        match component {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => {
+                out.push(name);
+                // Stepping back up with `..` can lead into an existing symlink.
+                if std::fs::symlink_metadata(&out).is_ok() {
+                    out = std::fs::canonicalize(&out)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    let missing = !out.exists();
+    Ok((out, missing))
 }
 
 // --- Engine-managed temp spill (deleted when guard drops) ---
@@ -337,14 +471,15 @@ fn user_home_dir() -> Option<PathBuf> {
 
 /// Move a finished temp output (cache spill or sidecar draft) to `dest`.
 ///
-/// Uses `rename` when [`crate::utils::fs_device::same_filesystem`] agrees; otherwise copies and
-/// removes `temp` so cross-volume paths (e.g. cache on SSD, `.tet` on HDD) still work.
+/// Uses `rename` when [`crate::utils::fs_device::same_filesystem`] agrees; otherwise copies to a
+/// staged file beside `dest`, renames that, and removes `temp` so cross-volume paths (e.g. cache
+/// on SSD, `.tet` on HDD) still work. A symlink at `dest` is refused.
 ///
 /// # Errors
 ///
 /// [`TetError::Validation`] on I/O failure.
 pub(crate) fn publish_output_file(temp: &Path, dest: &Path) -> Result<(), TetError> {
-    crate::utils::fs_device::publish_file(temp, dest).map_err(|e| {
+    fs_device::publish_file_replacing(temp, dest).map_err(|e| {
         TetError::Validation(format!(
             "publish output {} → {}: {e}",
             temp.display(),

@@ -50,6 +50,7 @@ mod gc;
 mod job;
 mod layout_roundtrip;
 mod metadata;
+mod output_paths;
 mod package;
 mod package_verify;
 mod publish;

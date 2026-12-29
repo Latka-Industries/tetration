@@ -312,7 +312,7 @@ Host RAM is read best-effort via **`utils::host_memory`** (Linux `MemAvailable`,
 | **`mmap_spill`**             | Top-level **`"spill": "path"`** and no reduction key                          | Full logical selection written row-major **dtype-native LE** to caller path; preview read from spilled file (one decode).                                                                |
 | **`transform_ram`**          | **`transform`** with **`write`**: `ram` or `switch` when selection ≤ budget   | Pass-1 fold stats, pass-2 element-wise transform; dense output in RAM; preview from transformed buffer.                                                                                  |
 | **`transform_spill`**        | Same transforms with **`write`**: `spill` or `switch` when selection > budget | Pass-1 stats in RAM, pass-2 writes transformed tensor to caller path or cache temp; preview mmap’d from spill file. **`switch` without `path`** is ephemeral ([`TempSpillFile`](../src/query/engine/spill_policy.rs)): deleted when the query ends, so `spill_f32_path` stays unset. Explicit `spill` / `path` remains a durable export. |
-| **`transform_sidecar`**      | **`write`**: `sidecar`                                                        | Pass-1 stats in RAM; pass-2 writes draft `.tet` in cache, publishes beside source via [`publish_file`](../src/utils/fs_device.rs); preview from transformed buffer.                      |
+| **`transform_sidecar`**      | **`write`**: `sidecar`                                                        | Pass-1 stats in RAM; pass-2 writes draft `.tet` in cache, publishes beside source via [`fs_device`](../src/utils/fs_device.rs);    preview from transformed buffer.                      |
 | **`capped_in_memory`**       | Preview-only (no `operation`, no spill) when logical size ≤ budget            | Capped materialize into dtype-matched preview arrays (`f32_preview`, `u8_preview`, …).                                                                                                   |
 
 When logical selection exceeds the budget and neither **`operation`** nor spill is requested, execution fails with a validation error suggesting a higher budget, an **`operation`**, or spill output.
@@ -336,7 +336,17 @@ Default allowed roots (via [`SpillPathAllowlist::default_for_tet`](../src/query/
 
 Example relative spill beside the dataset: `"spill": "slice.bin"` → next to `data.tet`. Example cache spill: `"spill": "/home/you/.cache/tetration/job-42.bin"` (or any path under an allowed root).
 
-**Transform `write.path`** (for `spill` or `sidecar`) uses the same allowlist and relative-to-`.tet`-parent resolution. **Sidecar drafts** are allocated under platform cache (`sidecar-draft-{pid}-{nanos}.tet`) before publish to the final path.
+**Transform `write.path`** (for `spill` or `sidecar`) uses the same allowlist and relative-to-`.tet`-parent resolution. **Sidecar drafts** are allocated under platform cache (`sidecar-draft-{pid}-{nanos}-{n}.tet`) before publish to the final path.
+
+**`.tet.d` packages:** when the source is a sealed `packed.tet` inside a package (the CLI and jobs resolve `-t demo.tet.d` to one), the directory **holding the package** replaces the `.tet` parent as both the default root and the base for relative paths. The automatic sidecar name uses the package name, so `demo.tet.d` gives `demo.zscore.tet` beside it.
+
+**Protected targets.** Even inside an allowed root, an output path is rejected when it:
+
+- is the source `.tet`, including another spelling of its path or a hard link to it;
+- lies anywhere inside a `.tet.d` package, which covers sealed generations, `CURRENT`, and `PROTOCOL`;
+- is a symlink, wherever that symlink points.
+
+Missing parent directories are created only for accepted paths. An unrelated existing file can still be replaced. Output is written to a new file in the same directory and renamed into place, so a failed write leaves the previous file intact.
 
 ### Adaptive fold I/O
 
@@ -889,6 +899,6 @@ Implemented in [`document.rs`](../src/query/document.rs) and planning:
 
 - Direct callers can still use **`materialize_read_plan_f32_le`** / **`_f64_le`** (always sequential) or **`_parallel`** twins; execution picks parallel decode/fold per `FoldIoPolicy` (see [Adaptive fold I/O](#adaptive-fold-io)).
 - Cell-value **`filter`** skips impossible chunks via zone maps (`zone_filter_skipped_chunks`). An exact `eq` whose literal encodes as one raw value can then drop more of those chunks via optional value postings (`index_filter_skipped_chunks`) when the generation manifest says the index is present and the blob hashes. Ranges, `ne`, null tests, inexact literals, and a missing or unknown index stay on zone maps. The same predicate then applies to cells inside kept chunks. Folds accumulate only matches. Materialize and transform stay **dense** (same shape): non-matches are NaN for floats, or the dataset fill for integers. Integer materialize under `filter` without `_FillValue` / `missing_value` / `fill_value` is refused. **`group_by`** array form (0.4.2) partitions by dimension name; **`group_by` labels form** (0.6.2) collapses repeated coordinate labels. Both stream tier-A/B folds. **`operation.axes`** accepts decimal indices or **dimension names** (`dim_names`), not coordinate values — see [Dimension names vs coordinate labels](#dimension-names-vs-coordinate-labels).
-- Spill path must lie under default roots (canonical **`.tet` parent** and descendants + platform `…/tetration` cache dirs) or `--spill-allow`; relative **`"spill"`** paths resolve against the **`.tet` directory** (not shell cwd).
+- Spill path must lie under default roots (canonical **`.tet` parent** and descendants + platform `…/tetration` cache dirs) or `--spill-allow`; relative **`"spill"`** paths resolve against the **`.tet` directory** (not shell cwd), or the directory holding a `.tet.d` package. The source file, package contents, and symlink targets are refused ([details](#spill-path-allowlist)).
 - Integer and narrow float dtypes (`u8`–`u64`, `f16`) are supported in writers, convert, and query execution (tier-A/B aggregates promote to `f64` for fold paths).
 - Query hardening (JSON and TOML): byte size, depth, `deny_unknown_fields`, and string/rank caps via **`QueryLimits`**; spill path policy via **`SpillPathAllowlist`** (see [JSON security](#json-security-input-and-output)).

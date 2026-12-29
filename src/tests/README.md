@@ -10,6 +10,7 @@
 | `catalog.rs`, `session.rs`, `metadata.rs`                  | Writers, readers, footer metadata       |
 | `query.rs`, `fold.rs`, `reduction.rs`, `covariance.rs`     | Query execution and aggregates          |
 | `reduction_matrix*.rs`                                     | Every reduction × dtype × fold path     |
+| `output_paths.rs`                                          | Spill and sidecar output path safety    |
 | `resolve_axes.rs`, `resolve_selection.rs`                  | Selection resolution                    |
 | `convert.rs`, `export.rs`                                  | Foreign format round trips              |
 | `verify.rs`, `verify_fixtures.rs`, `repair.rs`             | Health checks and repair                |

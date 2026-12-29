@@ -429,7 +429,20 @@ fn matched_dataset_execution(
     }
     let default_spill;
     let spill_ref = match ctx.spill_allowlist {
-        Some(p) => Some(p),
+        Some(p) => {
+            let may_write = query_requests_spill(ctx.doc) || ctx.doc.write.is_some();
+            match ctx
+                .tet_path
+                .filter(|_| may_write)
+                .and_then(|tp| p.protecting(Path::new(tp)))
+            {
+                Some(guarded) => {
+                    default_spill = guarded;
+                    Some(&default_spill)
+                }
+                None => Some(p),
+            }
+        }
         None => {
             if let Some(tp) = ctx.tet_path {
                 default_spill = SpillPathAllowlist::default_for_tet(

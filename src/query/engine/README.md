@@ -11,6 +11,8 @@ Glue between planning, materialization, folding, transforms, and spill export. P
 | `budget.rs`       | `ExecutionBudget`, `MemoryStrategy` (in-core vs spill vs streaming)        |
 | `spill_policy.rs` | Temp spill files, sidecar draft paths, path allowlist (`--spill-allow`)    |
 
+`spill_policy.rs` rejects output paths outside the allowed roots, the source `.tet` (hard links included), anything inside a `.tet.d` package, and symlinks. It creates missing parent directories only after those checks. For a source inside a package, the default root and relative base are the directory holding the package. `run.rs` adds `tet_path` as a protected source to caller-supplied allowlists.
+
 ## Memory strategies
 
 | Strategy                                                  | When                             |
