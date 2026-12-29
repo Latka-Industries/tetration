@@ -13,6 +13,7 @@ pub mod execution;
 mod file_layout;
 mod history;
 mod index;
+pub(crate) mod mapped_files;
 mod merge_metadata;
 pub mod metadata;
 pub mod package;

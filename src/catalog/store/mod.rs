@@ -28,6 +28,7 @@ use std::fmt;
 use super::CatalogError;
 
 pub use cache::{BlockCache, CachingStore};
+pub(crate) use fetch::assemble_query_image;
 pub use fetch::{
     ByteRange, MAX_ASSEMBLE_OBJECT_MIB, ObjectFetchPlan, assemble_object_from_ranges, fetch_ranges,
     merge_byte_ranges, plan_catalog_fetch, read_superblock_at, read_tet_summary_at_store,

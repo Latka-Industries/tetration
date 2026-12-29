@@ -1,10 +1,10 @@
 //! Sequential byte-stream scalar fold over one contiguous raw payload span (hyperslab path).
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::catalog::CHUNK_PAYLOAD_CODEC_V1;
+use crate::catalog::mapped_files::{mapped_file, read_exact_at};
 use crate::query::fold::reduction::{ReductionKind, ValueAccum};
 use crate::query::fold::shared::{FoldPreviewBuffer, build_fold_plan_outcome_typed};
 use crate::query::types::{ReadPlan, TetError};
@@ -266,22 +266,13 @@ fn fold_span_windows(
     Ok((acc, saw_preview))
 }
 
-/// Sequential `read` from `path` (one seek + streaming reads) — avoids cold mmap page faults.
+/// Sequential reads from `file` — avoids cold mmap page faults.
 fn fold_span_file(
-    path: &Path,
+    file: &File,
     span: ContiguousRawSpan,
     elem_size: usize,
     mut fold_window: impl FnMut(&mut ValueAccum, &[u8], usize) -> bool,
 ) -> Result<(ValueAccum, bool), TetError> {
-    let mut file = File::open(path).map_err(|e| {
-        TetError::Validation(format!(
-            "linear scan open failed for {}: {e}",
-            path.display()
-        ))
-    })?;
-    file.seek(SeekFrom::Start(span.start as u64))
-        .map_err(|e| TetError::Validation(format!("linear scan seek failed: {e}")))?;
-
     let win_cap = SCAN_WINDOW_RAW_BYTES.min(span.len).max(elem_size);
     let mut buf = vec![0u8; win_cap];
     let mut acc = ValueAccum::default();
@@ -292,7 +283,7 @@ fn fold_span_file(
     while offset < span.len {
         let win_len = SCAN_WINDOW_RAW_BYTES.min(span.len - offset);
         let window = &mut buf[..win_len];
-        file.read_exact(window)
+        read_exact_at(file, window, (span.start + offset) as u64)
             .map_err(|e| TetError::Validation(format!("linear scan read failed: {e}")))?;
         if !window.len().is_multiple_of(elem_size) {
             return Err(TetError::Validation(
@@ -324,6 +315,9 @@ fn require_int_preview(preview_cap: usize, saw_preview: bool) -> Result<(), TetE
     Ok(())
 }
 
+/// Stream from the handle `mmap` came from when one is retained; otherwise scan `mmap` itself.
+/// `tet_path` only enables streaming: the path is never reopened, since it may now name a
+/// different file or be a `.tet.d` directory.
 fn fold_span_source(
     mmap: &[u8],
     tet_path: Option<&Path>,
@@ -331,10 +325,10 @@ fn fold_span_source(
     elem_size: usize,
     mut fold_window: impl FnMut(&mut ValueAccum, &[u8], usize) -> bool,
 ) -> Result<(ValueAccum, bool), TetError> {
-    if let Some(path) = tet_path {
-        fold_span_file(path, span, elem_size, &mut fold_window)
+    let raw = span_slice(mmap, span)?;
+    if let Some(file) = tet_path.and_then(|_| mapped_file(mmap)) {
+        fold_span_file(&file, span, elem_size, &mut fold_window)
     } else {
-        let raw = span_slice(mmap, span)?;
         fold_span_windows(raw, elem_size, fold_window)
     }
 }

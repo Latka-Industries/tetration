@@ -8,13 +8,16 @@ use std::fmt::Write as _;
 use crate::query::cli::pretty;
 use crate::query::cli::text::truncate_field;
 use crate::query::types::{
-    ChunkTouchPolicy, DatasetResolution, Operation, QueryExecutionPreview, QueryResponse, ReadPlan,
+    AlignmentResult, ChunkTouchPolicy, DatasetResolution, Operation, QueryExecutionPreview,
+    QueryResponse, ReadPlan,
 };
 
 use super::format_num::{fmt_f64, missing_field};
 use super::quiet;
 
 const PREVIEW_TABLE_MAX: usize = 16;
+/// Largest side of a covariance / correlation matrix shown as a grid.
+const MATRIX_TABLE_MAX: usize = 16;
 const PATH_CELL_MAX: usize = 48;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +103,9 @@ fn push_overview(out: &mut String, response: &QueryResponse, detail: TableDetail
             "bytes_read".to_string(),
             ex.total_bytes_read_from_disk.to_string(),
         ));
+        if detail == TableDetail::Compact {
+            rows.extend(spill_rows(ex));
+        }
     }
     if detail == TableDetail::Verbose {
         rows.push(("status".to_string(), response.status.to_string()));
@@ -194,14 +200,8 @@ fn push_execution_io_table(out: &mut String, ex: &QueryExecutionPreview) {
     if let Some(n) = ex.group_count {
         rows.push(("group_count".to_string(), n.to_string()));
     }
-    if let Some(path) = ex.spill_f32_path.as_deref() {
-        rows.push((
-            "spill_path".to_string(),
-            truncate_field(path, PATH_CELL_MAX),
-        ));
-        if let Some(b) = ex.spill_f32_bytes {
-            rows.push(("spill_bytes".to_string(), b.to_string()));
-        }
+    if ex.spill_f32_path.is_some() {
+        rows.extend(spill_rows(ex));
         if let Some(b) = ex.memory_budget_bytes {
             rows.push(("memory_budget_bytes".to_string(), b.to_string()));
         }
@@ -212,6 +212,48 @@ fn push_execution_io_table(out: &mut String, ex: &QueryExecutionPreview) {
     write_kv_section(out, "execution", &rows);
 }
 
+/// The full path is kept: generated spill and sidecar names are only discoverable here.
+fn spill_rows(ex: &QueryExecutionPreview) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    if let Some(path) = ex.spill_f32_path.as_deref() {
+        rows.push(("spill_path".to_string(), path.to_owned()));
+        if let Some(b) = ex.spill_f32_bytes {
+            rows.push(("spill_bytes".to_string(), b.to_string()));
+        }
+    }
+    rows
+}
+
+fn push_alignment_table(out: &mut String, alignment: &AlignmentResult) {
+    write_kv_section(
+        out,
+        "result",
+        &[
+            ("aligned".to_string(), alignment.aligned.to_string()),
+            ("with".to_string(), alignment.with.clone()),
+        ],
+    );
+    let rows: Vec<Vec<String>> = alignment
+        .axes
+        .iter()
+        .map(|a| {
+            vec![
+                a.axis.clone(),
+                a.ok.to_string(),
+                a.extent_left.to_string(),
+                a.extent_right.to_string(),
+                a.reason.clone().unwrap_or_else(|| "—".to_string()),
+            ]
+        })
+        .collect();
+    let _ = writeln!(out, "{}", pretty::section_title("axes:"));
+    out.push_str(&pretty::render_table(
+        &["axis", "ok", "extent_left", "extent_right", "reason"],
+        &rows,
+    ));
+    out.push('\n');
+}
+
 fn push_operation_table(
     out: &mut String,
     op: &Operation,
@@ -219,7 +261,30 @@ fn push_operation_table(
     shape: Option<&[u64]>,
     include_elements: bool,
 ) -> Result<(), String> {
-    if op.axes().is_empty() {
+    if matches!(
+        op,
+        Operation::Covariance { .. } | Operation::Correlation { .. }
+    ) {
+        let (order, matrix) = quiet::covariance_correlation_matrix(op, ex)?;
+        let title = format!("result (order={order}):");
+        let _ = writeln!(out, "{}", pretty::section_title(&title));
+        let order = usize::try_from(order).unwrap_or(usize::MAX);
+        let side = order.min(MATRIX_TABLE_MAX);
+        write_2d_grid(out, side, side, order, matrix);
+        if side < order {
+            let note =
+                format!("… showing {side}×{side} of {order}×{order}; use --format stats for all");
+            let _ = writeln!(out, "{}", pretty::dim_line(&note));
+        }
+        out.push('\n');
+        if include_elements && let Some(n) = ex.operation_element_count {
+            write_kv_section(
+                out,
+                "result meta",
+                &[("elements".to_string(), n.to_string())],
+            );
+        }
+    } else if op.axes().is_empty() || matches!(op, Operation::Transform { .. }) {
         let (name, value) = quiet::scalar_operation_display(op, ex)?;
         let mut rows = vec![(name.to_string(), value)];
         if include_elements && let Some(n) = ex.operation_element_count {
@@ -278,16 +343,10 @@ fn partial_f64_values(op: &Operation, ex: &QueryExecutionPreview) -> Result<Vec<
         Operation::ArgMax { .. } => {
             return Err("table format: arg_max partial values use --format quiet or stats".into());
         }
-        Operation::Covariance { .. } | Operation::Correlation { .. } => {
-            return Err(
-                "table format: covariance/correlation matrices use --format stats or full".into(),
-            );
-        }
-        Operation::Transform { .. } => {
-            return Err(
-                "table format: transforms use the slice preview (see f32_preview / f64_preview)"
-                    .into(),
-            );
+        Operation::Covariance { .. }
+        | Operation::Correlation { .. }
+        | Operation::Transform { .. } => {
+            unreachable!("push_operation_table renders matrices and transforms itself")
         }
     };
     values
@@ -306,9 +365,14 @@ fn write_indexed_f64_table(out: &mut String, values: &[f64]) {
 }
 
 fn push_preview_table(out: &mut String, ex: &QueryExecutionPreview, shape: Option<&[u64]>) {
+    if let Some(alignment) = ex.alignment.as_ref() {
+        push_alignment_table(out, alignment);
+        return;
+    }
     let Some((label, values, truncated)) = preview_values(ex) else {
         return;
     };
+    let truncated = truncated || values.len() > PREVIEW_TABLE_MAX;
     let shape_label = shape.map(quiet::fmt_shape).unwrap_or_default();
     let title = if truncated {
         format!("slice ({label}, shape={shape_label}, truncated)")
@@ -358,14 +422,25 @@ fn write_1d_slice_row(out: &mut String, len: usize, values: &[f64]) {
     out.push_str(&pretty::render_table(&header_refs, &[row]));
 }
 
+/// Only the rows and columns that hold at least one preview value are built.
 fn write_2d_slice_grid(out: &mut String, rows: usize, cols: usize, values: &[f64]) {
+    let shown_rows = if cols == 0 {
+        0
+    } else {
+        rows.min(values.len().div_ceil(cols))
+    };
+    write_2d_grid(out, shown_rows, cols.min(values.len()), cols, values);
+}
+
+/// Top-left `rows × cols` corner of a row-major grid with row length `stride`.
+fn write_2d_grid(out: &mut String, rows: usize, cols: usize, stride: usize, values: &[f64]) {
     let mut headers = vec!["row".to_owned()];
     headers.extend((0..cols).map(|c| format!("c{c}")));
     let table_rows: Vec<Vec<String>> = (0..rows)
         .map(|r| {
             let mut row = vec![format!("r{r}")];
             for c in 0..cols {
-                let i = r * cols + c;
+                let i = r * stride + c;
                 let cell = values
                     .get(i)
                     .map_or_else(|| "—".to_string(), |v| fmt_f64(*v));

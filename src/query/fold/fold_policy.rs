@@ -129,6 +129,10 @@ impl FoldIoPolicy {
 
 #[must_use]
 pub fn resolve_io_regime(budget: &ExecutionBudget, logical_bytes: u64) -> IoRegime {
+    #[cfg(test)]
+    if FORCE_OUT_OF_CORE.get() {
+        return IoRegime::OutOfCore;
+    }
     match budget.host_available_ram_bytes {
         Some(avail) => {
             let headroom = avail.saturating_mul(IN_CORE_IO_HEADROOM_BPS) / 10_000;
@@ -140,6 +144,25 @@ pub fn resolve_io_regime(budget: &ExecutionBudget, logical_bytes: u64) -> IoRegi
         }
         None => IoRegime::Unknown,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_OUT_OF_CORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with every selection on this thread treated as out-of-core.
+#[cfg(test)]
+pub(crate) fn with_out_of_core<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FORCE_OUT_OF_CORE.set(false);
+        }
+    }
+    FORCE_OUT_OF_CORE.set(true);
+    let _reset = Reset;
+    f()
 }
 
 /// Chunk indices for sequential fold; sorted by on-disk offset when `sequential_io`.

@@ -1,6 +1,9 @@
 //! Range-read planner for sealed `packed.tet` objects (THI-470).
 
-use crate::catalog::{CatalogError, ReadAt, TetFileSummaryV1, read_tet_summary_v1};
+use crate::catalog::history::{HistoryFooterWireV1, footer_json_and_tail_len, footer_metadata_ref};
+use crate::catalog::{
+    CatalogError, MetadataLimitsV1, ReadAt, TetFileSummaryV1, read_tet_summary_v1,
+};
 use crate::layout::{SUPERBLOCK_FLAG_HISTORY_FOOTER, SUPERBLOCK_V1_LEN, SuperblockV1};
 
 /// One half-open byte range `[offset, offset+len)`.
@@ -51,6 +54,9 @@ pub fn merge_byte_ranges(ranges: impl IntoIterator<Item = ByteRange>) -> Vec<Byt
 }
 
 /// Catalog bootstrap ranges: superblock + dataset directory + full TIDX, then optional EOF footer.
+///
+/// The footer probe covers only the last 64 KiB. Spilled metadata can start earlier, so use
+/// [`read_tet_summary_at_store`] to read a complete catalog.
 ///
 /// # Errors
 ///
@@ -150,6 +156,16 @@ pub fn assemble_object_from_ranges(
         value: object_len,
     })?;
     let mut buf = vec![0u8; len];
+    fill_ranges(store, key, &mut buf, ranges)?;
+    Ok(buf)
+}
+
+fn fill_ranges(
+    store: &dyn ReadAt,
+    key: &str,
+    buf: &mut [u8],
+    ranges: &[ByteRange],
+) -> Result<(), CatalogError> {
     for (range, bytes) in fetch_ranges(store, key, ranges)? {
         let start =
             usize::try_from(range.offset).map_err(|_| CatalogError::TooLargeForPlatform {
@@ -162,14 +178,88 @@ pub fn assemble_object_from_ranges(
             .ok_or(CatalogError::Package("assembled range past object_len"))?;
         buf[start..end].copy_from_slice(&bytes);
     }
+    Ok(())
+}
+
+/// Parts of `want` that `have` (sorted, merged) does not cover.
+fn missing_ranges(want: ByteRange, have: &[ByteRange]) -> Vec<ByteRange> {
+    let end = want.offset + want.len;
+    let mut cur = want.offset;
+    let mut out = Vec::new();
+    for r in have {
+        if cur >= end {
+            break;
+        }
+        if r.offset > cur {
+            out.push(ByteRange::new(cur, r.offset.min(end) - cur));
+        }
+        cur = cur.max(r.offset.saturating_add(r.len));
+    }
+    if cur < end {
+        out.push(ByteRange::new(cur, end - cur));
+    }
+    out
+}
+
+/// [`assemble_object_from_ranges`] plus any footer JSON and spilled metadata that `ranges` miss.
+///
+/// `ranges` must include the output of [`plan_catalog_fetch`]. Extra reads are capped by
+/// [`MetadataLimitsV1`]. A malformed footer is left for the summary parser to report.
+pub(crate) fn assemble_query_image(
+    store: &dyn ReadAt,
+    key: &str,
+    object_len: u64,
+    sb: &SuperblockV1,
+    ranges: &[ByteRange],
+) -> Result<Vec<u8>, CatalogError> {
+    let mut buf = assemble_object_from_ranges(store, key, object_len, ranges)?;
+    if sb.flags & SUPERBLOCK_FLAG_HISTORY_FOOTER == 0 {
+        return Ok(buf);
+    }
+    let Ok(Some(footer_len)) = footer_json_and_tail_len(&buf) else {
+        return Ok(buf);
+    };
+    let limits = MetadataLimitsV1::DEFAULT;
+    let mut have = merge_byte_ranges(ranges.iter().copied());
+
+    let footer = ByteRange::new(object_len - footer_len as u64, footer_len as u64);
+    let missing = missing_ranges(footer, &have);
+    if !missing.is_empty() {
+        if footer_len - HistoryFooterWireV1::DEFAULT.tail_len > limits.footer_json_bytes {
+            return Err(CatalogError::InvalidWriteSpec(
+                "footer JSON exceeds footer_json_bytes limit",
+            ));
+        }
+        fill_ranges(store, key, &mut buf, &missing)?;
+        have.push(footer);
+        have = merge_byte_ranges(have);
+    }
+
+    let Ok(Some(spill)) = footer_metadata_ref(&buf) else {
+        return Ok(buf);
+    };
+    if spill.len > limits.metadata_blob_bytes as u64 {
+        return Err(CatalogError::InvalidWriteSpec(
+            "metadata spill exceeds metadata_blob_bytes limit",
+        ));
+    }
+    if spill
+        .offset
+        .checked_add(spill.len)
+        .is_some_and(|end| end <= object_len)
+    {
+        let missing = missing_ranges(ByteRange::new(spill.offset, spill.len), &have);
+        fill_ranges(store, key, &mut buf, &missing)?;
+    }
     Ok(buf)
 }
 
-/// Fetch catalog ranges and parse [`TetFileSummaryV1`] without a full-object `read_all`.
+/// Fetch catalog ranges, including spilled metadata, and parse [`TetFileSummaryV1`] without a
+/// full-object `read_all`.
 ///
 /// # Errors
 ///
-/// Layout, assemble limit, or store I/O.
+/// Layout, assemble limit, oversized metadata spill, or store I/O.
 pub fn read_tet_summary_at_store(
     store: &dyn ReadAt,
     key: &str,
@@ -177,6 +267,6 @@ pub fn read_tet_summary_at_store(
 ) -> Result<TetFileSummaryV1, CatalogError> {
     let sb = read_superblock_at(store, key, object_len)?;
     let plan = plan_catalog_fetch(object_len, &sb)?;
-    let buf = assemble_object_from_ranges(store, key, object_len, &plan.ranges)?;
+    let buf = assemble_query_image(store, key, object_len, &sb, &plan.ranges)?;
     read_tet_summary_v1(&buf)
 }

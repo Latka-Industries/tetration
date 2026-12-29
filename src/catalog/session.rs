@@ -666,9 +666,13 @@ impl TetWriterSession {
 }
 
 /// Open `.tet` for mmap reads and query execution.
+///
+/// Keeps the opened file handle, so queries on [`Self::mmap`] keep reading that file even if
+/// another file is later moved to the same path.
 pub struct TetFile {
     path: PathBuf,
-    _file: File,
+    // Declared before `mmap` so the registration is removed first.
+    _file: super::mapped_files::MappedFile,
     mmap: Mmap,
 }
 
@@ -684,7 +688,7 @@ impl TetFile {
         let mmap = unsafe { memmap2::MmapOptions::new().map(&file)? };
         Ok(Self {
             path,
-            _file: file,
+            _file: super::mapped_files::MappedFile::register(&mmap, file),
             mmap,
         })
     }

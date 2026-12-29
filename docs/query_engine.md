@@ -83,6 +83,7 @@ Embedders can plan and execute against a pinned package object using [`PackageSt
 ```text
 parse_tet_uri → pin_packed_tet (CURRENT once or explicit G)
   → plan_catalog_fetch (superblock + TIDX [+ footer probe])
+  → fetch any footer JSON or spilled metadata the probe missed
   → build_read_plan
   → plan_query_fetch (catalog ranges ∪ touched chunk payloads)
   → assemble_object_from_ranges → existing mmap query engine
@@ -97,7 +98,7 @@ Normative for every package query, local or store-backed (THI-498 / THI-472).
 1. **The query keeps the version it opened.** Resolve `CURRENT` once, or take an explicit generation id, and pin `generations/{G}/packed.tet` for the life of that handle. Do not read `CURRENT` again until the caller opens a new handle.
 2. **A newer publish is invisible mid-query.** If `CURRENT` advances to `G+1` while the query runs, the open handle still reads `G`. The next open is what follows the new pointer.
 3. **Replacing the pinned object is not a new generation.** `packed.tet` for `G` is immutable. Writers publish `G+1` as a different key; they do not rewrite `G`. If the bytes under the pinned key change anyway:
-   - Local mmap keeps the inode opened at pin time. A same-directory rename of a new file into that path does not retarget the open map.
+   - Local mmap keeps the inode opened at pin time. A same-directory rename of a new file into that path does not retarget the open map, and out-of-core linear scans follow the same map.
    - A later range read on an object store can observe the replacement, because each `read_at` is a new GET. That is a verify failure on `G`, not a follow of `CURRENT`. The planner does not switch keys mid-query.
 
 Public package API: [`TetPackage::pin_current`](../src/catalog/package.rs) / `pin_generation` → [`TetPackagePin`](../src/catalog/package.rs). `open_current` pins then opens once; keep the pin for multi-query loops. Store entry point: `pin_packed_tet`.
@@ -110,7 +111,7 @@ Public package API: [`TetPackage::pin_current`](../src/catalog/package.rs) / `pi
 
 ### Latency assumptions
 
-- Catalog bootstrap is typically **one or two** `read_at` calls (header through TIDX; optional EOF footer probe when the history flag is set).
+- Catalog bootstrap is typically **one or two** `read_at` calls (header through TIDX; optional EOF footer probe when the history flag is set). When the footer JSON or a metadata spill extends past the 64 KiB probe, the missing bytes are fetched too. These reads are capped by `MetadataLimitsV1` (64 KiB footer JSON, 16 MiB spilled metadata), and a larger spill is rejected. `plan_catalog_fetch` and `plan_query_fetch` alone do not list those extra ranges.
 - Each planned chunk is one `read_at` unless ranges merge. Optional [`CachingStore`](../src/catalog/store/cache.rs) / [`BlockCache`](../src/catalog/store/cache.rs) remember packed ranges by `(generation_id, offset)` so a repeat on the same pin does not refetch; a new pin never reuses another generation’s entries (THI-501). Omit the wrapper to leave caching off.
 - `assemble_object_from_ranges` builds a sparse in-memory image (zero-filled gaps) capped at 64 MiB so the existing mmap engine can run. Larger objects need a non-assembling execute path later.
 
@@ -260,6 +261,13 @@ Public re-exports are wired in [`engine/mod.rs`](../src/query/engine/mod.rs) and
 - **`full` / `json`** — serialize the full envelope (pretty vs compact). Use for debugging, golden tests, and tools that need `read_plan.chunks[]`.
 - **`stats`** — [`stats.rs`](../src/query/cli/output/stats.rs) projects catalog/read*plan summaries and execution I/O + `operation*\*` fields; omits chunk rows and preview arrays.
 - **`quiet`** — [`quiet.rs`](../src/query/cli/output/quiet.rs) prints a single `key=value` line; partial-axis reductions include reduced shape + sample values. Plan-only and unmatched-dataset cases still emit a short line.
+- **`table`** — [`table.rs`](../src/query/cli/output/table.rs) prints a query summary, the result, and up to 16 preview values. A 2D preview grid holds only the rows and columns those values reach.
+
+Shared by `quiet` (also the default for job `query` steps) and `table`:
+
+- `covariance` / `correlation`: quiet prints `order=N matrix=[…]` in row-major order. Table draws the grid, limited to its top-left 16×16 corner.
+- Spill and transform output files: quiet prints `spill=PATH spill_bytes=N`. Table prints the full path as `spill_path`.
+- `align`: quiet prints `op=align with=… axes=[…] aligned=true|false`, plus `mismatched=[…]` for failed axes. Table adds each axis's extents and mismatch reason.
 
 Implement new presentation in **`src/query/cli/output/`**; keep planning/execution in **`engine/`**.
 
@@ -369,8 +377,8 @@ flowchart TD
     OutCore --> Dense{"full dense raw scan + contiguous payloads?"}
     Dense -->|yes| Linear["linear_scan: 64 MiB byte stream"]
     Dense -->|no| Seq2["sequential or parallel chunks"]
-    Linear --> Read{"CLI -t path set?"}
-    Read -->|yes| FileRead["seek + read from file"]
+    Linear --> Read{"path set and TetFile handle retained?"}
+    Read -->|yes| FileRead["positional reads from that handle"]
     Read -->|no| MmapSpan["mmap contiguous span"]
 ```
 
@@ -381,6 +389,8 @@ flowchart TD
 | **Linear scan**           | Out-of-core + full dense unit-step selection + raw codec + adjacent payloads summing to logical size      | One contiguous byte span; 64 MiB windows; [`push_f32_le_bytes`](../src/query/fold/reduction/value_accum.rs) SIMD per window |
 
 **Linear scan eligibility:** [`detect_contiguous_raw_span`](../src/query/fold/linear_scan.rs) requires every touched chunk to use **raw codec 0**, payloads **abutting in plan order**, and total raw bytes = logical selection size. Converted multi-chunk **`f32`** grids from `write_raw_array_file` typically satisfy this; zstd chunks or strided partial selections do not. **Window folds** never select linear scan (`allows_linear_scan = false`): there is no byte-stream scatter path, so out-of-core windows keep **parallel chunk fold** instead of falling back to single-threaded sequential scatter.
+
+**Linear scan source:** the scan never reopens `tet_path`. When the bytes are [`TetFile::mmap`](../src/catalog/session.rs), as they are for the CLI, jobs, and the C API, it streams from the handle that `TetFile` opened. Replacing the file at that path, or passing a `.tet.d` directory as `tet_path`, does not change which bytes are read. Any other slice, including one from `mmap_file_read`, is scanned in place.
 
 **Query hint:** `"execution": { "fold_parallel": false }` forces **sequential chunk visits** (offset order when full dense); it does **not** enable linear scan. `"fold_parallel": true` on an out-of-core linear-scan query keeps parallel chunk fold instead of linear scan.
 

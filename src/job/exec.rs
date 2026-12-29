@@ -615,11 +615,12 @@ fn query_local_tet(
     if let (Some(orig), Some(resolved)) = (tet, resolved_tet.as_ref()) {
         // Plan against the sealed packed.tet but echo the user-facing path as `tet_file`.
         let path_for_io = resolved.display().to_string();
-        let mmap = mmap_file_read(resolved).at(resolved)?;
+        // `TetFile` keeps the handle for linear-scan I/O.
+        let file = crate::catalog::TetFile::open(resolved).at(resolved)?;
         let mut response = plan_query_with_tet_mmap_ex(
             doc,
             Some(path_for_io.as_str()),
-            &mmap,
+            file.mmap(),
             preview,
             spill_owned.as_ref(),
         )

@@ -41,6 +41,12 @@
 - After CF decoding, HDF5 and NetCDF import moves `_FillValue`, `missing_value`, and `fill_value` to inactive `tetration_source_*` attrs, so filters no longer drop valid cells. `missing_value` and `fill_value` cells now decode to NaN too. Use `nan_count` on these datasets (THI-900).
 - HDF5 import keeps the full precision of numeric attributes, which used to be rounded to `f32` (THI-900).
 - Filtered `softmax` no longer counts rejected cells, and spilled transforms write NaN for chunks a filter skipped.
+- `covariance` and `correlation` results now print in quiet, table, and default job output (THI-911).
+- `--format table` previews of 2D data build only the rows and columns that hold shown values (THI-911).
+- Quiet, table, and default job output now show where a transform wrote its spill or sidecar file (THI-911).
+- Quiet, table, and default job output now report whether `align` found the datasets aligned (THI-911).
+- Store-backed and `s3://` queries now work when a file's metadata is large enough to be spilled (THI-913).
+- Out-of-core scans now read the file that was opened, even after it is replaced on disk, and work when given a `.tet.d` package directory (THI-909).
 - Filtered reductions no longer fail when a filter skips the leading chunks or every chunk.
 - Fill values, `eq`, and `ne` on `f32` / `f16` now match at the stored precision, so `0.1` finds `0.1`. Equality also treats `-0.0` as `0`.
 - Zone maps no longer skip matching chunks when an integer fill is written like `"99.0"`, and indexes no longer drop `eq` matches for 64-bit integers at or above 2^53.
