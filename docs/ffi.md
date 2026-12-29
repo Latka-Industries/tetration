@@ -26,6 +26,8 @@ For hosts that are not Python: shell **`tet`**, embed **Rust**, use this C ABI, 
 | `tet_verify_json`                    | Quick verify report JSON (path only)               |
 | `tet_string_free`                    | Free buffers from `*_json`                         |
 
+Queries on a handle keep reading the file `tet_open` opened, including out-of-core scans, even if that path is replaced later.
+
 Header: [`include/tetration.h`](../include/tetration.h). Example: [`examples/ffi_query.c`](../examples/ffi_query.c).
 
 ## Build and test

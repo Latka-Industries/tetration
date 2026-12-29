@@ -98,7 +98,7 @@ Normative for every package query, local or store-backed (THI-498 / THI-472).
 1. **The query keeps the version it opened.** Resolve `CURRENT` once, or take an explicit generation id, and pin `generations/{G}/packed.tet` for the life of that handle. Do not read `CURRENT` again until the caller opens a new handle.
 2. **A newer publish is invisible mid-query.** If `CURRENT` advances to `G+1` while the query runs, the open handle still reads `G`. The next open is what follows the new pointer.
 3. **Replacing the pinned object is not a new generation.** `packed.tet` for `G` is immutable. Writers publish `G+1` as a different key; they do not rewrite `G`. If the bytes under the pinned key change anyway:
-   - Local mmap keeps the inode opened at pin time. A same-directory rename of a new file into that path does not retarget the open map.
+   - Local mmap keeps the inode opened at pin time. A same-directory rename of a new file into that path does not retarget the open map, and out-of-core linear scans follow the same map.
    - A later range read on an object store can observe the replacement, because each `read_at` is a new GET. That is a verify failure on `G`, not a follow of `CURRENT`. The planner does not switch keys mid-query.
 
 Public package API: [`TetPackage::pin_current`](../src/catalog/package.rs) / `pin_generation` → [`TetPackagePin`](../src/catalog/package.rs). `open_current` pins then opens once; keep the pin for multi-query loops. Store entry point: `pin_packed_tet`.
@@ -362,8 +362,8 @@ flowchart TD
     OutCore --> Dense{"full dense raw scan + contiguous payloads?"}
     Dense -->|yes| Linear["linear_scan: 64 MiB byte stream"]
     Dense -->|no| Seq2["sequential or parallel chunks"]
-    Linear --> Read{"CLI -t path set?"}
-    Read -->|yes| FileRead["seek + read from file"]
+    Linear --> Read{"path set and TetFile handle retained?"}
+    Read -->|yes| FileRead["positional reads from that handle"]
     Read -->|no| MmapSpan["mmap contiguous span"]
 ```
 
@@ -374,6 +374,8 @@ flowchart TD
 | **Linear scan**           | Out-of-core + full dense unit-step selection + raw codec + adjacent payloads summing to logical size      | One contiguous byte span; 64 MiB windows; [`push_f32_le_bytes`](../src/query/fold/reduction/value_accum.rs) SIMD per window |
 
 **Linear scan eligibility:** [`detect_contiguous_raw_span`](../src/query/fold/linear_scan.rs) requires every touched chunk to use **raw codec 0**, payloads **abutting in plan order**, and total raw bytes = logical selection size. Converted multi-chunk **`f32`** grids from `write_raw_array_file` typically satisfy this; zstd chunks or strided partial selections do not. **Window folds** never select linear scan (`allows_linear_scan = false`): there is no byte-stream scatter path, so out-of-core windows keep **parallel chunk fold** instead of falling back to single-threaded sequential scatter.
+
+**Linear scan source:** the scan never reopens `tet_path`. When the bytes are [`TetFile::mmap`](../src/catalog/session.rs), as they are for the CLI, jobs, and the C API, it streams from the handle that `TetFile` opened. Replacing the file at that path, or passing a `.tet.d` directory as `tet_path`, does not change which bytes are read. Any other slice, including one from `mmap_file_read`, is scanned in place.
 
 **Query hint:** `"execution": { "fold_parallel": false }` forces **sequential chunk visits** (offset order when full dense); it does **not** enable linear scan. `"fold_parallel": true` on an out-of-core linear-scan query keeps parallel chunk fold instead of linear scan.
 

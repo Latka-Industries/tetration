@@ -15,6 +15,8 @@ Chunk-local and merged **scalar reductions** (mean, sum, min, max, variance, nan
 | `shared.rs`           | `FoldPlanOutcome` and shared helpers                      |
 | `variance_simd/`      | SIMD fast paths for float/integer variance                |
 
+`linear_scan.rs` streams from the handle retained by the `TetFile` that owns the mapping (`catalog/mapped_files.rs`). It never reopens `tet_path`; slices without a retained handle are scanned in place.
+
 ## `reduction/` detail
 
 | File             | Role                                |

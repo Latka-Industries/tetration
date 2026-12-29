@@ -50,6 +50,7 @@ mod fs_device;
 mod gc;
 mod job;
 mod layout_roundtrip;
+mod linear_scan_source;
 mod metadata;
 mod package;
 mod package_verify;

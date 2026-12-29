@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use tetration::layout::mmap_file_read;
+use tetration::catalog::TetFile;
 use tetration::query::cli::{
     QUERY_PREVIEW_DEFAULT, QueryOutputFormat, append_cli_query_history, format_query_response,
     format_query_stderr_hints,
@@ -128,14 +128,16 @@ fn query_local_tet(
         );
     }
     if let (Some(orig), Some(resolved)) = (tet, resolved_tet.as_ref()) {
-        // Pass the sealed packed.tet path for sidecar + linear-scan I/O. Echo the
-        // user-facing `-t` path (often a `.tet.d` root) as `tet_file` afterward.
+        // Pass the sealed packed.tet path for sidecars. `TetFile` keeps the handle for
+        // linear-scan I/O. Echo the user-facing `-t` path (often a `.tet.d` root) as
+        // `tet_file` afterward.
         let path_for_io = resolved.display().to_string();
-        let mmap = mmap_file_read(resolved).map_err(cli_error)?;
+        let file = TetFile::open(resolved).map_err(cli_error)?;
+        let mmap = file.mmap();
         let mut response = plan_query_with_tet_mmap_ex(
             doc,
             Some(path_for_io.as_str()),
-            &mmap,
+            mmap,
             preview,
             spill_owned.as_ref(),
         )
