@@ -146,3 +146,78 @@ fn equality_handles_signed_zero_and_wide_integers() {
         assert_eq!(Pkg::publish(w).count(&format!(r#""eq":{b}"#)), 2);
     }
 }
+
+fn ref_transform(method: &str, v: &[f64], x: f64) -> f64 {
+    let (mean, var) = mean_var(v);
+    let min = v.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let sum = |f: &dyn Fn(f64) -> f64| v.iter().map(|&y| f(y)).sum::<f64>();
+    match method {
+        "zscore" => (x - mean) / var.sqrt(),
+        "center" => x - mean,
+        "scale" => x / var.sqrt(),
+        "minmax" => (x - min) / (max - min),
+        "l1" => x / sum(&f64::abs),
+        "l2" => x / sum(&|y| y * y).sqrt(),
+        "log1p" => (x - min).ln_1p(),
+        "sqrt" => (x - min).sqrt(),
+        _ => (x - max).exp() / sum(&|y| (y - max).exp()),
+    }
+}
+
+#[test]
+fn transforms_use_only_kept_finite_cells() {
+    let mut vals: Vec<f64> = (0..24).map(|i| f64::from((i * 7) % 11) - 3.0).collect();
+    // Row 0 is dropped whole by the filter; later cells mix NaN and infinities.
+    for (i, v) in vals[..6].iter_mut().enumerate() {
+        *v = -50.0 - i as f64;
+    }
+    vals[8] = f64::NAN;
+    vals[13] = f64::INFINITY;
+    vals[20] = f64::NEG_INFINITY;
+    for dt in [D::F32, D::F64] {
+        let p = Pkg::new(dt, &[4, 6], &[1, 3], &vals, None);
+        for method in [
+            "zscore", "center", "scale", "minmax", "l1", "l2", "log1p", "sqrt", "softmax",
+        ] {
+            for (filter, floor) in [("", f64::NEG_INFINITY), (r#","filter":{"ge":-1}"#, -1.0)] {
+                for axis in [None, Some(1)] {
+                    for (target, parallel) in [("ram", false), ("spill", true)] {
+                        let ax = axis.map_or(String::new(), |a| format!(r#","axis":{a}"#));
+                        let q = format!(
+                            r#"{filter},"transform":{{"method":"{method}"{ax}}},"write":"{target}","execution":{{"fold_parallel":{parallel}}}"#
+                        );
+                        let ex = p.run(&q, 24).execution.unwrap();
+                        let got: Vec<f64> = if dt == D::F32 {
+                            ex.f32_preview.iter().map(|&v| f64::from(v)).collect()
+                        } else {
+                            ex.f64_preview
+                        };
+                        let kept = |v: f64| v.is_finite() && v >= floor;
+                        let want: Vec<f64> = vals
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &x)| {
+                                if !filter.is_empty() && (x.is_nan() || x < floor) {
+                                    return f64::NAN;
+                                }
+                                if !x.is_finite() {
+                                    return x;
+                                }
+                                let group = if axis.is_some() {
+                                    &vals[i / 6 * 6..i / 6 * 6 + 6]
+                                } else {
+                                    &vals[..]
+                                };
+                                let group: Vec<f64> =
+                                    group.iter().copied().filter(|&v| kept(v)).collect();
+                                ref_transform(method, &group, x)
+                            })
+                            .collect();
+                        assert!(same(&got, &want, 1e-5), "{q}: got {got:?}, want {want:?}");
+                    }
+                }
+            }
+        }
+    }
+}

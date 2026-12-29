@@ -9,6 +9,11 @@
 
 ### Fixed
 
+- Transform statistics now use only finite cells, so one NaN or infinity no longer wipes out `zscore`, `center`, `scale`, `l1`, or `l2` output.
+- Filtered `softmax` no longer counts rejected cells, and spilled transforms write NaN for chunks a filter skipped.
+- Filtered reductions no longer fail when a filter skips the leading chunks or every chunk.
+- Fill values, `eq`, and `ne` on `f32` / `f16` now match at the stored precision, so `0.1` finds `0.1`. Equality also treats `-0.0` as `0`.
+- Zone maps no longer skip matching chunks when an integer fill is written like `"99.0"`, and indexes no longer drop `eq` matches for 64-bit integers at or above 2^53.
 - Per-axis reductions on `u8`, `u16`, `i16`, `u32`, and `u64` now decode the stored type (they were read as `i32`) and return a preview of that type.
 - Reads, spills, and reductions with a preview no longer fail with "unset elements" when float data contains NaN. Missing chunks are detected from tile geometry.
 - `arg_min` / `arg_max` return the lowest index on ties regardless of chunk layout or parallelism, and skip NaN.
