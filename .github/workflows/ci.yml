@@ -34,8 +34,9 @@ on:
       - "docs/semantics_snippets/**"
 
 # A newer push to a PR cancels its older run. Runs on main always finish.
+# PRs cancel outdated runs. On main a running build finishes and only the newest waits.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

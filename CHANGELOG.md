@@ -14,7 +14,7 @@
 
 ### Changed
 
-- CI moves formatting, FFI header, and Python smoke checks into one quick job, runs FFI tests in the main suite, builds the C example in debug mode, folds the MSRV check into the Linux job, uses `rust-cache`, cancels outdated PR runs, and also triggers on fixture, conformance, header, and script changes.
+- CI moves formatting, FFI header, and Python smoke checks into one quick job, runs FFI tests in the main suite, builds the C example in debug mode, folds the MSRV check into the Linux job, uses `rust-cache`, cancels outdated PR runs, keeps only the newest queued run on `main`, and also triggers on fixture, conformance, header, and script changes.
 
 ### Fixed
 
