@@ -10,6 +10,12 @@ impl ValueAccum {
     }
 
     pub(super) fn merge_slab_min_max(&mut self, slab_min: f64, slab_max: f64) {
+        // Kernels skip NaN and start from (±inf), so an all-NaN slab arrives inverted.
+        let (slab_min, slab_max) = if slab_min > slab_max {
+            (f64::NAN, f64::NAN)
+        } else {
+            (slab_min, slab_max)
+        };
         if self.have_min_max {
             self.min = self.min.min(slab_min);
             self.max = self.max.max(slab_max);
@@ -59,34 +65,16 @@ impl ValueAccum {
     where
         V: Copy,
     {
-        if self.any_nan {
-            self.count += vals.len();
-            return;
-        }
-        for &v in vals {
-            self.count += 1;
-            if is_nan(v) {
-                self.any_nan = true;
-                return;
-            }
-        }
+        self.count += vals.len();
+        self.any_nan = self.any_nan || vals.iter().any(|&v| is_nan(v));
     }
 
     pub(super) fn push_any_inf_slice<V>(&mut self, vals: &[V], is_infinite: impl Fn(V) -> bool)
     where
         V: Copy,
     {
-        if self.any_inf {
-            self.count += vals.len();
-            return;
-        }
-        for &v in vals {
-            self.count += 1;
-            if is_infinite(v) {
-                self.any_inf = true;
-                return;
-            }
-        }
+        self.count += vals.len();
+        self.any_inf = self.any_inf || vals.iter().any(|&v| is_infinite(v));
     }
 
     pub(super) fn push_min_max_f64_slice(&mut self, vals: &[f64]) {

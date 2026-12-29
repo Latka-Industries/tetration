@@ -229,7 +229,7 @@ where
         path,
         byte_len,
         |mmap, plan, out| scatter(mmap, plan, out, &mut bag.borrow_mut()),
-        None, // intentional NaNs from div-by-zero; skip materialized completeness check
+        false,
     )?;
     *warnings = bag.into_inner();
     Ok(bytes)

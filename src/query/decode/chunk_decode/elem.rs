@@ -83,7 +83,6 @@ impl ChunkElem for half::f16 {
 pub(super) trait FoldChunkElem: ChunkElem {
     fn as_f64(v: Self) -> f64;
     fn push_le_bytes(value: &mut ValueAccum, raw: &[u8], kind: ReductionKind);
-    fn push_value(value: &mut ValueAccum, v: Self);
     fn push_arg(arg: &mut ArgIndexAccum, li: u64, v: Self, kind: ReductionKind);
 }
 
@@ -93,9 +92,6 @@ impl FoldChunkElem for f32 {
     }
     fn push_le_bytes(value: &mut ValueAccum, raw: &[u8], kind: ReductionKind) {
         value.push_f32_le_bytes(raw, kind);
-    }
-    fn push_value(value: &mut ValueAccum, v: Self) {
-        value.push(v);
     }
     fn push_arg(arg: &mut ArgIndexAccum, li: u64, v: Self, kind: ReductionKind) {
         arg.push(li, v, kind);
@@ -108,9 +104,6 @@ impl FoldChunkElem for f64 {
     }
     fn push_le_bytes(value: &mut ValueAccum, raw: &[u8], kind: ReductionKind) {
         value.push_f64_le_bytes(raw, kind);
-    }
-    fn push_value(value: &mut ValueAccum, v: Self) {
-        value.push_f64(v);
     }
     fn push_arg(arg: &mut ArgIndexAccum, li: u64, v: Self, kind: ReductionKind) {
         arg.push_f64(li, v, kind);

@@ -179,12 +179,7 @@ pub(super) fn record_fold_cell<E: FoldChunkElem>(
     }
     match kind {
         ReductionKind::ArgMin | ReductionKind::ArgMax => E::push_arg(arg, li as u64, v, kind),
-        ReductionKind::NanCount => value.push_nan_f64(E::as_f64(v)),
-        ReductionKind::InfCount => value.push_inf_f64(E::as_f64(v)),
-        ReductionKind::NullCount { fill } => value.push_null_f64(E::as_f64(v), fill),
-        ReductionKind::NanMean => value.push_nan_mean_f64(E::as_f64(v)),
-        ReductionKind::NanStd => value.push_nan_std_f64(E::as_f64(v)),
-        _ => E::push_value(value, v),
+        _ => value.push_kind(E::as_f64(v), kind),
     }
 }
 

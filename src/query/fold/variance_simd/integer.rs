@@ -31,7 +31,7 @@ mod i32_arch {
 #[cfg(target_arch = "aarch64")]
 mod i32_aarch64 {
     use std::arch::aarch64::{
-        vaddvq_f64, vcvt_f64_f32, vcvtq_f32_s32, vget_high_f32, vget_low_f32, vld1q_s32, vmulq_f64,
+        vaddvq_f64, vcvtq_f64_s64, vget_low_s32, vld1q_s32, vmovl_high_s32, vmovl_s32, vmulq_f64,
     };
 
     #[target_feature(enable = "neon")]
@@ -42,9 +42,9 @@ mod i32_aarch64 {
             simd: |ptr, i, sum, sumsq| {
                 // SAFETY: `*i` is chunk-aligned within `vals`.
                 let v = unsafe { vld1q_s32(ptr.add(*i)) };
-                let vf = vcvtq_f32_s32(v);
-                let lo = vcvt_f64_f32(vget_low_f32(vf));
-                let hi = vcvt_f64_f32(vget_high_f32(vf));
+                // Widen through i64: converting via f32 drops bits above 2^24.
+                let lo = vcvtq_f64_s64(vmovl_s32(vget_low_s32(v)));
+                let hi = vcvtq_f64_s64(vmovl_high_s32(v));
                 *sum += vaddvq_f64(lo) + vaddvq_f64(hi);
                 let sq_lo = vmulq_f64(lo, lo);
                 let sq_hi = vmulq_f64(hi, hi);
@@ -304,36 +304,10 @@ pub(crate) fn scalar_u64_sum_sumsq(vals: &[u64]) -> (f64, f64) {
     (sum, sumsq)
 }
 
-#[cfg(target_arch = "x86_64")]
-mod u64_arch {
-    #[target_feature(enable = "sse2")]
-    pub(super) unsafe fn u64_sum_sumsq_sse2(vals: &[u64]) -> (f64, f64) {
-        use crate::query::fold::variance_simd::util::x86;
-        with_sum_sumsq_loop!(
-            vals,
-            lanes: 2,
-            simd: |ptr, i, sum, sumsq| {
-                // SAFETY: `*i` is chunk-aligned within `vals`; `u64` lanes match `i64` load width.
-                unsafe { x86::accum_i64x2(sum, sumsq, ptr.add(*i).cast::<i64>()) };
-                *i += 2;
-            },
-            tail_load: |p: *const u64| *p as f64
-        )
-    }
-}
-
-/// Sum and sum-of-squares for `u64` slabs promoted to `f64`.
+/// Sum and sum-of-squares for `u64` slabs promoted to `f64`. SSE2 has no unsigned
+/// 64-bit conversion, so every target uses the scalar loop.
 #[must_use]
 pub(crate) fn u64_sum_sumsq(vals: &[u64]) -> (f64, f64) {
-    if vals.is_empty() {
-        return (0.0, 0.0);
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("sse2") {
-            return unsafe { u64_arch::u64_sum_sumsq_sse2(vals) };
-        }
-    }
     scalar_u64_sum_sumsq(vals)
 }
 

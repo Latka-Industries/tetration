@@ -21,7 +21,7 @@ mod host;
     feature = "tetration-rocm",
     feature = "tetration-metal"
 ))]
-mod streaming_fold;
+pub(crate) mod streaming_fold;
 
 #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
 mod multi;
@@ -125,5 +125,7 @@ pub(crate) fn host_f32_population_variance(vals: &[f32]) -> f64 {
     let (sum, sumsq) = crate::query::fold::variance_simd::f32_sum_sumsq(vals);
     let nf = n as f64;
     let mean = sum / nf;
-    (sumsq / nf - mean * mean).max(0.0)
+    let var = sumsq / nf - mean * mean;
+    // `f64::max` would turn NaN into 0.
+    if var.is_nan() { var } else { var.max(0.0) }
 }

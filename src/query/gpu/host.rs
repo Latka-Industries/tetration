@@ -4,7 +4,7 @@
 //! dense scalar folds dispatch through that trait instead of matching on each
 //! backend at every call site.
 
-use crate::query::fold::reduction::{ReductionKind, ScalarReductionResult};
+use crate::query::fold::reduction::{ReductionKind, ScalarReductionResult, ValueAccum};
 
 /// Host entry points shared by CUDA, ROCm, and Metal scalar folds.
 pub(crate) trait GpuScalarReduce {
@@ -17,6 +17,40 @@ pub(crate) trait GpuScalarReduce {
         vals: &[f32],
         kind: ReductionKind,
     ) -> Result<ScalarReductionResult, &'static str>;
+
+    /// [`Self::reduce_f32_scalar`], except that NaN, infinity, and f32 overflow are
+    /// reduced on the host, where they follow the CPU rules.
+    fn reduce_guarded(
+        &self,
+        vals: &[f32],
+        kind: ReductionKind,
+    ) -> Result<ScalarReductionResult, &'static str> {
+        if matches!(
+            kind,
+            ReductionKind::Count | ReductionKind::Var | ReductionKind::Std
+        ) {
+            return self.reduce_f32_scalar(vals, kind);
+        }
+        if vals.iter().fold(true, |ok, v| ok & v.is_finite()) {
+            let out = self.reduce_f32_scalar(vals, kind)?;
+            if out.sum_scalar.is_none_or(f64::is_finite) {
+                return Ok(out);
+            }
+        }
+        Ok(host_partial(vals, kind))
+    }
+}
+
+/// Host reduction in the form [`ScalarReductionResult::merge_partial`] expects.
+pub(crate) fn host_partial(vals: &[f32], kind: ReductionKind) -> ScalarReductionResult {
+    let mut value = ValueAccum::default();
+    let merge_kind = if matches!(kind, ReductionKind::Mean) {
+        ReductionKind::Sum
+    } else {
+        kind
+    };
+    value.push_f32_le_bytes(bytemuck::cast_slice(vals), merge_kind);
+    value.finish_scalar(merge_kind).finalize_merged(kind)
 }
 
 /// CUDA or HIP device index (`tetration-gpu` / `tetration-rocm` share the cudarc path).

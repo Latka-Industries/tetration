@@ -2,34 +2,29 @@
 
 use super::fields::{partial_arg_fields, partial_fields};
 use crate::query::{
-    decode::chunk_decode,
     dispatch,
-    fold::{fold_policy, partial_geometry, reduction, shared},
+    fold::{
+        fold_policy, partial_geometry, reduction,
+        shared::{self, FoldPreviewBuffer},
+    },
+    materialize::int::IntVisit,
     types::{OperationPreviewFields, ReadPlan, TetError, fold_keeps_element},
 };
 use crate::utils::dtype::ElementDtype;
 
-#[derive(Copy, Clone)]
-enum PromotedWidth {
-    I32,
-    I64,
-}
-
-enum PromotedPreview<'a> {
-    I32(&'a mut [i32]),
-    I64(&'a mut [i64]),
-}
-
-impl PromotedPreview<'_> {
-    fn store(&mut self, li: usize, preview_cap: usize, v: f64) {
-        if li >= preview_cap {
-            return;
-        }
-        match self {
-            Self::I32(buf) => buf[li] = v as i32,
-            Self::I64(buf) => buf[li] = v as i64,
-        }
-    }
+/// Store `v` in the dataset's native preview buffer (values came from that same type).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn store_preview(preview: &mut FoldPreviewBuffer, li: usize, v: f64) {
+    let _ = match preview {
+        FoldPreviewBuffer::I32(buf) => buf.get_mut(li).map(|slot| *slot = v as i32),
+        FoldPreviewBuffer::I64(buf) => buf.get_mut(li).map(|slot| *slot = v as i64),
+        FoldPreviewBuffer::U8(buf) => buf.get_mut(li).map(|slot| *slot = v as u8),
+        FoldPreviewBuffer::U16(buf) => buf.get_mut(li).map(|slot| *slot = v as u16),
+        FoldPreviewBuffer::I16(buf) => buf.get_mut(li).map(|slot| *slot = v as i16),
+        FoldPreviewBuffer::U32(buf) => buf.get_mut(li).map(|slot| *slot = v as u32),
+        FoldPreviewBuffer::U64(buf) => buf.get_mut(li).map(|slot| *slot = v as u64),
+        FoldPreviewBuffer::F32(_) | FoldPreviewBuffer::F64(_) | FoldPreviewBuffer::F16(_) => None,
+    };
 }
 
 struct PromotedPartialRunCtx<'a> {
@@ -39,15 +34,14 @@ struct PromotedPartialRunCtx<'a> {
     layout: &'a partial_geometry::PartialAxisLayout,
     shape: &'a [u64],
     n: usize,
-    preview_cap: usize,
-    width: PromotedWidth,
-    preview: PromotedPreview<'a>,
+    visit: IntVisit,
+    preview: &'a mut FoldPreviewBuffer,
     saw_any: &'a mut bool,
     total_bytes: &'a mut u64,
     sequential_io: bool,
 }
 
-/// Stream a **partial-axis** reduction (`i32` / `i64` promoted to `f64` accumulators).
+/// Stream a **partial-axis** reduction (integers promoted to `f64` accumulators).
 pub(crate) fn fold_read_plan_partial_operation_int(
     mmap: &[u8],
     plan: &ReadPlan,
@@ -57,14 +51,16 @@ pub(crate) fn fold_read_plan_partial_operation_int(
     dtype: ElementDtype,
     policy: &fold_policy::FoldIoPolicy,
 ) -> Result<shared::FoldPlanOutcome, TetError> {
-    let width = match dtype {
-        ElementDtype::I64 => PromotedWidth::I64,
-        ElementDtype::U8
-        | ElementDtype::I32
-        | ElementDtype::U16
-        | ElementDtype::I16
-        | ElementDtype::U32
-        | ElementDtype::U64 => PromotedWidth::I32,
+    let n = plan.logical_element_count;
+    let preview_cap = max_preview.min(n);
+    let (visit, mut preview) = match dtype {
+        ElementDtype::I32 => (IntVisit::I32, FoldPreviewBuffer::I32(vec![0; preview_cap])),
+        ElementDtype::I64 => (IntVisit::I64, FoldPreviewBuffer::I64(vec![0; preview_cap])),
+        ElementDtype::U8 => (IntVisit::U8, FoldPreviewBuffer::U8(vec![0; preview_cap])),
+        ElementDtype::U16 => (IntVisit::U16, FoldPreviewBuffer::U16(vec![0; preview_cap])),
+        ElementDtype::I16 => (IntVisit::I16, FoldPreviewBuffer::I16(vec![0; preview_cap])),
+        ElementDtype::U32 => (IntVisit::U32, FoldPreviewBuffer::U32(vec![0; preview_cap])),
+        ElementDtype::U64 => (IntVisit::U64, FoldPreviewBuffer::U64(vec![0; preview_cap])),
         ElementDtype::F16 => {
             return Err(TetError::Validation(
                 "partial-axis fold on f16 is not supported".into(),
@@ -76,109 +72,34 @@ pub(crate) fn fold_read_plan_partial_operation_int(
             ));
         }
     };
-    fold_read_plan_partial_operation_promoted(
-        mmap,
-        plan,
-        max_preview,
-        kind,
-        axis_labels,
-        width,
-        policy.sequential_io,
-    )
-}
-
-fn fold_read_plan_partial_operation_promoted(
-    mmap: &[u8],
-    plan: &ReadPlan,
-    max_preview: usize,
-    kind: reduction::ReductionKind,
-    axis_labels: &[String],
-    width: PromotedWidth,
-    sequential_io: bool,
-) -> Result<shared::FoldPlanOutcome, TetError> {
     let layout = partial_geometry::partial_axis_layout(plan, axis_labels)?;
-    let shape = &plan.logical_selection_shape;
-    let n = plan.logical_element_count;
-    let preview_cap = max_preview.min(n);
     let mut saw_any = false;
     let mut total_bytes_read_from_disk: u64 = 0;
-
-    match width {
-        PromotedWidth::I32 => {
-            let mut preview = vec![0i32; preview_cap];
-            let operation = run_partial_promoted(PromotedPartialRunCtx {
-                mmap,
-                plan,
-                kind,
-                layout: &layout,
-                shape,
-                n,
-                preview_cap,
-                width,
-                preview: PromotedPreview::I32(&mut preview),
-                saw_any: &mut saw_any,
-                total_bytes: &mut total_bytes_read_from_disk,
-                sequential_io,
-            })?;
-            if !saw_any {
-                return Err(TetError::Validation(
-                    "operation requires at least one decoded value from the read plan".into(),
-                ));
-            }
-            Ok(shared::build_fold_plan_outcome_typed(
-                shared::FoldPreviewBuffer::I32(preview),
-                max_preview,
-                n,
-                total_bytes_read_from_disk,
-                operation,
-            ))
-        }
-        PromotedWidth::I64 => {
-            let mut preview = vec![0i64; preview_cap];
-            let operation = run_partial_promoted(PromotedPartialRunCtx {
-                mmap,
-                plan,
-                kind,
-                layout: &layout,
-                shape,
-                n,
-                preview_cap,
-                width,
-                preview: PromotedPreview::I64(&mut preview),
-                saw_any: &mut saw_any,
-                total_bytes: &mut total_bytes_read_from_disk,
-                sequential_io,
-            })?;
-            if !saw_any {
-                return Err(TetError::Validation(
-                    "operation requires at least one decoded value from the read plan".into(),
-                ));
-            }
-            Ok(shared::build_fold_plan_outcome_typed(
-                shared::FoldPreviewBuffer::I64(preview),
-                max_preview,
-                n,
-                total_bytes_read_from_disk,
-                operation,
-            ))
-        }
+    let operation = run_partial_promoted(PromotedPartialRunCtx {
+        mmap,
+        plan,
+        kind,
+        layout: &layout,
+        shape: &plan.logical_selection_shape,
+        n,
+        visit,
+        preview: &mut preview,
+        saw_any: &mut saw_any,
+        total_bytes: &mut total_bytes_read_from_disk,
+        sequential_io: policy.sequential_io,
+    })?;
+    if !saw_any {
+        return Err(TetError::Validation(
+            "operation requires at least one decoded value from the read plan".into(),
+        ));
     }
-}
-
-fn visit_promoted_chunk<F>(
-    width: PromotedWidth,
-    mmap: &[u8],
-    plan: &ReadPlan,
-    c: &crate::query::types::PlannedChunkIo,
-    visit: F,
-) -> Result<u64, TetError>
-where
-    F: FnMut(usize, f64) -> Result<(), TetError>,
-{
-    match width {
-        PromotedWidth::I32 => chunk_decode::visit_planned_chunk_i32_as_f64(mmap, plan, c, visit),
-        PromotedWidth::I64 => chunk_decode::visit_planned_chunk_i64_as_f64(mmap, plan, c, visit),
-    }
+    Ok(shared::build_fold_plan_outcome_typed(
+        preview,
+        max_preview,
+        n,
+        total_bytes_read_from_disk,
+        operation,
+    ))
 }
 
 fn run_partial_promoted(
@@ -191,9 +112,8 @@ fn run_partial_promoted(
         layout,
         shape,
         n,
-        preview_cap,
-        width,
-        mut preview,
+        visit,
+        preview,
         saw_any,
         total_bytes,
         sequential_io,
@@ -204,9 +124,9 @@ fn run_partial_promoted(
             let mut cells = vec![reduction::ArgIndexAccum::default(); layout.out_len];
             for i in chunk_order {
                 let c = &plan.chunks[i];
-                let chunk_bytes = visit_promoted_chunk(width, mmap, plan, c, |li, v| {
+                let chunk_bytes = visit.visit_chunk_as_f64(mmap, plan, c, |li, v| {
                     *saw_any = true;
-                    preview.store(li, preview_cap, v);
+                    store_preview(preview, li, v);
                     if !fold_keeps_element(plan, li, v) {
                         return Ok(());
                     }
@@ -222,14 +142,14 @@ fn run_partial_promoted(
             let mut cells = vec![reduction::ValueAccum::default(); layout.out_len];
             for i in chunk_order {
                 let c = &plan.chunks[i];
-                let chunk_bytes = visit_promoted_chunk(width, mmap, plan, c, |li, v| {
+                let chunk_bytes = visit.visit_chunk_as_f64(mmap, plan, c, |li, v| {
                     *saw_any = true;
-                    preview.store(li, preview_cap, v);
+                    store_preview(preview, li, v);
                     if !fold_keeps_element(plan, li, v) {
                         return Ok(());
                     }
                     let (oi, _) = partial_geometry::reduced_cell_index(li, shape, layout)?;
-                    cells[oi].push_f64(v);
+                    cells[oi].push_kind(v, kind);
                     Ok(())
                 })?;
                 dispatch::accumulate_chunk_read_bytes(total_bytes, chunk_bytes)?;

@@ -153,8 +153,8 @@ pub(crate) fn scalar_f32_min_max(vals: &[f32]) -> (f64, f64) {
 #[cfg(target_arch = "aarch64")]
 mod minmax_arch {
     use std::arch::aarch64::{
-        vdupq_n_f32, vget_high_f32, vget_lane_f32, vget_low_f32, vld1q_f32, vmaxq_f32, vminq_f32,
-        vpmax_f32, vpmin_f32,
+        vdupq_n_f32, vget_high_f32, vget_lane_f32, vget_low_f32, vld1q_f32, vmaxnmq_f32,
+        vminnmq_f32, vpmax_f32, vpmin_f32,
     };
 
     #[inline]
@@ -186,8 +186,9 @@ mod minmax_arch {
             simd: |ptr, i, min_v, max_v| {
                 // SAFETY: `*i` is chunk-aligned within `vals`.
                 let v = unsafe { vld1q_f32(ptr.add(*i)) };
-                *min_v = vminq_f32(*min_v, v);
-                *max_v = vmaxq_f32(*max_v, v);
+                // `*nm` variants skip NaN, matching `f64::min` / `f64::max`.
+                *min_v = vminnmq_f32(*min_v, v);
+                *max_v = vmaxnmq_f32(*max_v, v);
                 *i += 4;
             },
             finalize: |min_vec, max_vec| -> (min_f, max_f) {
@@ -238,8 +239,9 @@ mod minmax_arch {
             simd: |ptr, i, min_v, max_v| {
                 // SAFETY: `*i` is chunk-aligned within `vals`.
                 let v = unsafe { _mm_loadu_ps(ptr.add(*i)) };
-                *min_v = _mm_min_ps(*min_v, v);
-                *max_v = _mm_max_ps(*max_v, v);
+                // SSE returns the second operand on NaN, so the accumulator goes last.
+                *min_v = _mm_min_ps(v, *min_v);
+                *max_v = _mm_max_ps(v, *max_v);
                 *i += 4;
             },
             finalize: |min_vec, max_vec| -> (min_f, max_f) {

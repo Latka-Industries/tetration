@@ -309,6 +309,14 @@ pub struct PlannedRead {
 ///
 /// Catalog read failures, unknown dataset, or invalid selection geometry.
 pub fn plan_read_for_document(doc: &QueryDocument, mmap: &[u8]) -> Result<PlannedRead, TetError> {
+    plan_resolved_read(doc, mmap).map(|(planned, _)| planned)
+}
+
+/// [`plan_read_for_document`] plus the document with axes and fill resolved.
+pub(crate) fn plan_resolved_read(
+    doc: &QueryDocument,
+    mmap: &[u8],
+) -> Result<(PlannedRead, QueryDocument), TetError> {
     let summary = read_tet_summary_v1(mmap)?;
     let dataset_idx = summary
         .datasets
@@ -323,10 +331,11 @@ pub fn plan_read_for_document(doc: &QueryDocument, mmap: &[u8]) -> Result<Planne
     resolve_query_document_axes(&mut doc, dataset_meta, rec.shape.len())?;
     resolve_query_document_selection(&mut doc, dataset_meta, &rec.shape)?;
     let read_plan = build_matched_read_plan(&summary, dataset_idx, &doc, None, None)?;
-    Ok(PlannedRead {
+    let planned = PlannedRead {
         read_plan,
         dtype: rec.dtype,
-    })
+    };
+    Ok((planned, doc))
 }
 
 fn build_matched_read_plan(

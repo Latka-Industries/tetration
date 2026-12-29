@@ -10,15 +10,13 @@ use crate::query::{
 
 use super::parallel::materialize_read_plan_f32_le_parallel;
 use super::shared::{
-    check_materialized_nan_slice, materialize_into_vec_dispatch, materialize_read_plan_pod_le_core,
-    scatter_fill_chunks, spill_byte_len_from_elem_count, spill_read_plan_pod_le_impl,
+    materialize_into_vec_dispatch, materialize_read_plan_pod_le_core, scatter_fill_chunks,
+    spill_byte_len_from_elem_count, spill_read_plan_pod_le_impl,
 };
 
 type ScatterFillFn = fn(&[u8], &ReadPlan, &mut [f32]) -> Result<u64, TetError>;
 
-fn check_materialized_complete(out: &[f32]) -> Result<(), TetError> {
-    check_materialized_nan_slice(out, f32::is_nan)
-}
+use super::validate::validate_plan_coverage;
 
 pub(crate) fn materialize_read_plan_f32_le_core(
     mmap: &[u8],
@@ -26,14 +24,7 @@ pub(crate) fn materialize_read_plan_f32_le_core(
     max_elements: Option<usize>,
     scatter_fill: ScatterFillFn,
 ) -> Result<(Vec<f32>, bool, u64), TetError> {
-    materialize_read_plan_pod_le_core(
-        mmap,
-        plan,
-        max_elements,
-        scatter_fill,
-        f32::NAN,
-        check_materialized_complete,
-    )
+    materialize_read_plan_pod_le_core(mmap, plan, max_elements, scatter_fill, f32::NAN)
 }
 
 pub(crate) fn materialize_read_plan_f32_le_into_core(
@@ -64,15 +55,15 @@ pub(crate) fn materialize_read_plan_f32_le_into_core(
     let total_bytes_read_from_disk = if want_write < n {
         let mut tmp = vec![f32::NAN; want_write];
         let bytes = scatter_fill(mmap, plan, &mut tmp)?;
-        if plan.cell_filter.is_none() {
-            check_materialized_complete(&tmp)?;
+        if plan.cell_filter.is_none() && plan.label_eq.is_none() {
+            validate_plan_coverage(plan)?;
         }
         dst[..want_write].copy_from_slice(&tmp);
         bytes
     } else {
         let bytes = scatter_fill(mmap, plan, &mut dst[..n])?;
-        if plan.cell_filter.is_none() {
-            check_materialized_complete(&dst[..n])?;
+        if plan.cell_filter.is_none() && plan.label_eq.is_none() {
+            validate_plan_coverage(plan)?;
         }
         bytes
     };
@@ -174,10 +165,8 @@ pub(crate) fn fold_read_plan_scalar_operation(
                     .checked_add(chunk_bytes)
                     .ok_or_else(|| TetError::Validation("total bytes read overflow".into()))?;
             }
-            fold::shared::validate_fold_preview(
+            fold::shared::require_fold_input(
                 !acc.is_empty() || plan.cell_filter.is_some() || plan.label_eq.is_some(),
-                &preview,
-                preview_cap,
             )?;
             acc.finish_scalar(kind, n).into()
         }
@@ -192,10 +181,8 @@ pub(crate) fn fold_read_plan_scalar_operation(
                     .checked_add(chunk_bytes)
                     .ok_or_else(|| TetError::Validation("total bytes read overflow".into()))?;
             }
-            fold::shared::validate_fold_preview(
+            fold::shared::require_fold_input(
                 !acc.is_empty() || plan.cell_filter.is_some() || plan.label_eq.is_some(),
-                &preview,
-                preview_cap,
             )?;
             acc.finish_scalar(kind).into()
         }
@@ -229,14 +216,7 @@ pub fn spill_read_plan_f32_le(mmap: &[u8], plan: &ReadPlan, path: &Path) -> Resu
         plan.logical_element_count,
         crate::utils::f32_le::bytes_from_elem_count,
     )?;
-    spill_read_plan_pod_le_impl(
-        mmap,
-        plan,
-        path,
-        byte_len,
-        materialize_scatter_fill,
-        Some(check_materialized_complete),
-    )
+    spill_read_plan_pod_le_impl(mmap, plan, path, byte_len, materialize_scatter_fill, true)
 }
 
 pub(crate) fn materialize_into_vec(

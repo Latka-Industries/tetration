@@ -10,19 +10,17 @@ use std::thread;
 
 use crate::query::decode::chunk_decode::{visit_planned_chunk, visit_planned_chunk_f16};
 use crate::query::device::DeviceRoute;
-use crate::query::fold::reduction::{
-    ArgIndexAccum, ReductionKind, ScalarReductionResult, ValueAccum,
-};
+use crate::query::fold::reduction::{ReductionKind, ScalarReductionResult, ValueAccum};
 use crate::query::fold::{self, FoldPlanOutcome};
 use crate::query::types::{PlannedChunkIo, ReadPlan, TetError};
 
 #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
 use super::host::CudaDevice;
-use super::host::GpuScalarReduce;
 #[cfg(all(feature = "tetration-metal", target_os = "macos"))]
 use super::host::MetalDevice;
 #[cfg(feature = "tetration-rocm")]
 use super::host::RocmDevice;
+use super::host::{GpuScalarReduce, host_partial};
 
 pub(crate) enum StreamingGpuBackend {
     /// Shared cudarc path for `tetration-gpu` and the `cuda` route under `tetration-rocm`.
@@ -32,6 +30,9 @@ pub(crate) enum StreamingGpuBackend {
     Rocm(usize),
     #[cfg(all(feature = "tetration-metal", target_os = "macos"))]
     Metal,
+    /// Test stand-in: chunks larger than `max_elems` take the CPU fallback.
+    #[cfg(test)]
+    Fake { max_elems: usize },
 }
 
 impl StreamingGpuBackend {
@@ -43,6 +44,10 @@ impl StreamingGpuBackend {
             Self::Rocm(idx) => RocmDevice(*idx).vram_check(bytes),
             #[cfg(all(feature = "tetration-metal", target_os = "macos"))]
             Self::Metal => MetalDevice.vram_check(bytes),
+            #[cfg(test)]
+            Self::Fake { max_elems } if bytes / 4 > *max_elems => Err("gpu_vram_exceeded"),
+            #[cfg(test)]
+            Self::Fake { .. } => Ok(()),
         }
     }
 
@@ -53,11 +58,13 @@ impl StreamingGpuBackend {
     ) -> Result<ScalarReductionResult, &'static str> {
         match self {
             #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
-            Self::Cuda(idx) => CudaDevice(*idx).reduce_f32_scalar(vals, kind),
+            Self::Cuda(idx) => CudaDevice(*idx).reduce_guarded(vals, kind),
             #[cfg(feature = "tetration-rocm")]
-            Self::Rocm(idx) => RocmDevice(*idx).reduce_f32_scalar(vals, kind),
+            Self::Rocm(idx) => RocmDevice(*idx).reduce_guarded(vals, kind),
             #[cfg(all(feature = "tetration-metal", target_os = "macos"))]
-            Self::Metal => MetalDevice.reduce_f32_scalar(vals, kind),
+            Self::Metal => MetalDevice.reduce_guarded(vals, kind),
+            #[cfg(test)]
+            Self::Fake { .. } => Ok(host_partial(vals, kind)),
         }
     }
 }
@@ -138,8 +145,6 @@ pub(crate) fn streaming_fold_chunk_subset(
     let preview_cap = max_preview.min(n);
     let mut preview = vec![0.0_f32; preview_cap];
     let mut gpu_acc = ScalarReductionResult::default_fields(0);
-    let mut cpu_value = ValueAccum::default();
-    let mut cpu_arg = ArgIndexAccum::default();
     let mut total_bytes_read_from_disk = 0u64;
 
     let mut pass = ChunkFoldPass {
@@ -155,8 +160,6 @@ pub(crate) fn streaming_fold_chunk_subset(
         },
         accum: ChunkFoldAccum {
             gpu_acc: &mut gpu_acc,
-            cpu_value: &mut cpu_value,
-            cpu_arg: &mut cpu_arg,
             total_bytes: &mut total_bytes_read_from_disk,
         },
     };
@@ -168,18 +171,13 @@ pub(crate) fn streaming_fold_chunk_subset(
         fold_chunks_sequential(&mut pass)?;
     }
 
-    if gpu_acc.element_count == 0 && cpu_value.is_empty() {
+    if gpu_acc.element_count == 0 {
         return Err("gpu_empty_selection");
     }
 
-    let operation = if gpu_acc.element_count > 0 {
-        gpu_acc.finalize_merged(kind).into()
-    } else {
-        cpu_value.finish_scalar(kind).into()
-    };
+    let operation = gpu_acc.finalize_merged(kind).into();
 
-    fold::shared::validate_fold_preview(n > 0, &preview, preview_cap)
-        .map_err(|_| "gpu_empty_selection")?;
+    fold::shared::require_fold_input(n > 0).map_err(|_| "gpu_empty_selection")?;
 
     let outcome = fold::shared::build_fold_plan_outcome(
         preview,
@@ -203,6 +201,8 @@ pub(crate) fn streaming_fold_chunk_subset(
 struct ChunkPayload {
     bytes: u64,
     vals: Vec<f32>,
+    /// `(logical index, value)` pairs that fall inside the preview.
+    preview: Vec<(usize, f32)>,
 }
 
 struct ChunkFoldIo<'a> {
@@ -218,8 +218,6 @@ struct ChunkFoldIo<'a> {
 
 struct ChunkFoldAccum<'a> {
     gpu_acc: &'a mut ScalarReductionResult,
-    cpu_value: &'a mut ValueAccum,
-    cpu_arg: &'a mut ArgIndexAccum,
     total_bytes: &'a mut u64,
 }
 
@@ -271,15 +269,7 @@ fn fold_chunks_sequential(pass: &mut ChunkFoldPass<'_, '_>) -> Result<(), &'stat
             .total_bytes
             .checked_add(chunk_bytes)
             .ok_or("gpu_host_decode_failed")?;
-        reduce_chunk_payload(
-            &vals,
-            chunk_bytes,
-            io.kind,
-            io.backend,
-            accum.gpu_acc,
-            accum.cpu_value,
-            accum.cpu_arg,
-        )?;
+        reduce_chunk_payload(&vals, chunk_bytes, io.kind, io.backend, accum.gpu_acc)?;
     }
     Ok(())
 }
@@ -298,44 +288,37 @@ fn fold_chunks_pipelined(pass: &mut ChunkFoldPass<'_, '_>) -> Result<(), &'stati
         let plan = rebuild_plan_for_decode(&plan_chunks, plan_geom);
         for &i in &decode_indices {
             let c = plan.chunks[i].clone();
-            let mut local_preview = vec![0.0_f32; preview_cap];
-            let payload = collect_planned_chunk_values(
-                &mmap_vec,
-                &plan,
-                &c,
-                preview_cap,
-                &mut local_preview,
-                f16_input,
-            )
-            .map(|(bytes, vals)| ChunkPayload { bytes, vals });
+            let mut preview = Vec::new();
+            let payload = collect_chunk_with(&mmap_vec, &plan, &c, f16_input, |li, v| {
+                if li < preview_cap {
+                    preview.push((li, v));
+                }
+            })
+            .map(|(bytes, vals)| ChunkPayload {
+                bytes,
+                vals,
+                preview,
+            });
             if work_tx.send(payload).is_err() {
                 break;
             }
         }
     });
 
-    let mut preview_filled = false;
     for payload in work_rx {
-        let ChunkPayload { bytes, vals } = payload.map_err(|_| "gpu_host_decode_failed")?;
-        if !preview_filled && io.preview_cap > 0 && !vals.is_empty() {
-            for (i, &v) in vals.iter().take(io.preview_cap).enumerate() {
-                io.preview[i] = v;
-            }
-            preview_filled = true;
+        let ChunkPayload {
+            bytes,
+            vals,
+            preview,
+        } = payload.map_err(|_| "gpu_host_decode_failed")?;
+        for (li, v) in preview {
+            io.preview[li] = v;
         }
         *accum.total_bytes = accum
             .total_bytes
             .checked_add(bytes)
             .ok_or("gpu_host_decode_failed")?;
-        reduce_chunk_payload(
-            &vals,
-            bytes,
-            io.kind,
-            io.backend,
-            accum.gpu_acc,
-            accum.cpu_value,
-            accum.cpu_arg,
-        )?;
+        reduce_chunk_payload(&vals, bytes, io.kind, io.backend, accum.gpu_acc)?;
     }
     decode_handle.join().map_err(|_| "gpu_runtime_error")?;
     Ok(())
@@ -369,8 +352,6 @@ fn reduce_chunk_payload(
     kind: ReductionKind,
     backend: &StreamingGpuBackend,
     gpu_acc: &mut ScalarReductionResult,
-    cpu_value: &mut ValueAccum,
-    cpu_arg: &mut ArgIndexAccum,
 ) -> Result<(), &'static str> {
     if vals.is_empty() {
         return Ok(());
@@ -379,12 +360,12 @@ fn reduce_chunk_payload(
         .len()
         .checked_mul(4)
         .ok_or("gpu_logical_bytes_overflow")?;
-    if backend.vram_check_chunk(chunk_bytes_usize).is_ok() {
-        let part = backend.reduce_chunk(vals, kind)?;
-        gpu_acc.merge_partial(&part, kind);
+    let part = if backend.vram_check_chunk(chunk_bytes_usize).is_ok() {
+        backend.reduce_chunk(vals, kind)?
     } else {
-        fold_values_into_cpu_accum(vals, kind, cpu_value, cpu_arg);
-    }
+        host_partial(vals, kind)
+    };
+    gpu_acc.merge_partial(&part, kind);
     Ok(())
 }
 
@@ -409,7 +390,6 @@ fn streaming_cpu_value_fold(
     let preview_cap = max_preview.min(n);
     let mut preview = vec![0.0_f32; preview_cap];
     let mut value = ValueAccum::default();
-    let mut arg = ArgIndexAccum::default();
     let mut total_bytes_read_from_disk = 0u64;
 
     for &i in &indices {
@@ -429,7 +409,7 @@ fn streaming_cpu_value_fold(
         if matches!(kind, ReductionKind::Var | ReductionKind::Std) {
             value.push_f32_le_bytes(bytemuck::cast_slice(&vals), ReductionKind::Var);
         } else {
-            fold_values_into_cpu_accum(&vals, kind, &mut value, &mut arg);
+            fold_values_into_cpu_accum(&vals, kind, &mut value);
         }
     }
 
@@ -437,8 +417,7 @@ fn streaming_cpu_value_fold(
         return Err("gpu_empty_selection");
     }
 
-    fold::shared::validate_fold_preview(n > 0, &preview, preview_cap)
-        .map_err(|_| "gpu_empty_selection")?;
+    fold::shared::require_fold_input(n > 0).map_err(|_| "gpu_empty_selection")?;
 
     let operation = value.finish_scalar(kind).into();
     let outcome = fold::shared::build_fold_plan_outcome(
@@ -468,41 +447,41 @@ pub(crate) fn collect_planned_chunk_values(
     preview: &mut [f32],
     f16_input: bool,
 ) -> Result<(u64, Vec<f32>), TetError> {
+    collect_chunk_with(mmap, plan, c, f16_input, |li, v| {
+        if li < preview_cap {
+            preview[li] = v;
+        }
+    })
+}
+
+pub(crate) fn collect_chunk_with(
+    mmap: &[u8],
+    plan: &ReadPlan,
+    c: &PlannedChunkIo,
+    f16_input: bool,
+    mut on_value: impl FnMut(usize, f32),
+) -> Result<(u64, Vec<f32>), TetError> {
     let mut vals = Vec::new();
+    let mut push = |li: usize, v: f32| {
+        on_value(li, v);
+        vals.push(v);
+        Ok(())
+    };
     let bytes = if f16_input {
-        visit_planned_chunk_f16(mmap, plan, c, |li, v| {
-            let f = f32::from(v);
-            if li < preview_cap {
-                preview[li] = f;
-            }
-            vals.push(f);
-            Ok(())
-        })?
+        visit_planned_chunk_f16(mmap, plan, c, |li, v| push(li, f32::from(v)))?
     } else {
-        visit_planned_chunk(mmap, plan, c, |li, v| {
-            if li < preview_cap {
-                preview[li] = v;
-            }
-            vals.push(v);
-            Ok(())
-        })?
+        visit_planned_chunk(mmap, plan, c, push)?
     };
     Ok((bytes, vals))
 }
 
-fn fold_values_into_cpu_accum(
-    vals: &[f32],
-    kind: ReductionKind,
-    value: &mut ValueAccum,
-    arg: &mut ArgIndexAccum,
-) {
-    let _ = arg;
+fn fold_values_into_cpu_accum(vals: &[f32], kind: ReductionKind, value: &mut ValueAccum) {
     for &v in vals {
         match kind {
             ReductionKind::ArgMin | ReductionKind::ArgMax => {
                 unreachable!("gpu streaming does not support argmin/argmax")
             }
-            _ => value.push(v),
+            _ => value.push_kind(f64::from(v), kind),
         }
     }
 }
@@ -517,26 +496,7 @@ pub(crate) fn streaming_fold_partial_driver(
     f16_input: bool,
     chunk_indices: &[usize],
 ) -> Result<(ScalarReductionResult, u64), &'static str> {
-    if matches!(kind, ReductionKind::Var | ReductionKind::Std) {
-        let mut value = ValueAccum::default();
-        let mut total = 0u64;
-        let preview: &mut [f32] = &mut [];
-        for &i in chunk_indices {
-            let c = &plan.chunks[i];
-            let (bytes, vals) = collect_planned_chunk_values(mmap, plan, c, 0, preview, f16_input)
-                .map_err(|_| "gpu_host_decode_failed")?;
-            total = total.checked_add(bytes).ok_or("gpu_host_decode_failed")?;
-            value.push_f32_le_bytes(bytemuck::cast_slice(&vals), ReductionKind::Var);
-        }
-        if value.is_empty() {
-            return Ok((ScalarReductionResult::default_fields(0), total));
-        }
-        return Ok((value.finish_scalar(kind), total));
-    }
-
     let mut gpu_acc = ScalarReductionResult::default_fields(0);
-    let mut cpu_value = ValueAccum::default();
-    let mut cpu_arg = ArgIndexAccum::default();
     let mut total = 0u64;
     let preview: &mut [f32] = &mut [];
     let mut pass = ChunkFoldPass {
@@ -552,19 +512,12 @@ pub(crate) fn streaming_fold_partial_driver(
         },
         accum: ChunkFoldAccum {
             gpu_acc: &mut gpu_acc,
-            cpu_value: &mut cpu_value,
-            cpu_arg: &mut cpu_arg,
             total_bytes: &mut total,
         },
     };
     fold_chunks_sequential(&mut pass)?;
-    if gpu_acc.element_count == 0 && cpu_value.is_empty() {
+    if gpu_acc.element_count == 0 {
         return Ok((ScalarReductionResult::default_fields(0), total));
     }
-    let acc = if gpu_acc.element_count > 0 {
-        gpu_acc.finalize_merged(kind)
-    } else {
-        cpu_value.finish_scalar(kind)
-    };
-    Ok((acc, total))
+    Ok((gpu_acc.finalize_merged(kind), total))
 }

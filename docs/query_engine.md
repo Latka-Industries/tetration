@@ -546,7 +546,7 @@ The wire format is **flat**: one top-level reduction key per document (`mean`, `
 | `"any_inf": []` / `"any_inf": 0`                                 | True when any element is ±infinity (scalar / partial; integers contribute false)                                                                                                                                                                                                                                                                                |
 | `"null_count": []` or `{ "fill": 99, "axis": 0 }`                | Count of fill-missing values (fill from query or dataset attrs)                                                                                                                                                                                                                                                                                                 |
 | `"selection": [{ "start_label": "r0", "stop_label": "r1" }, …]`  | Half-open slice by coordinate label (requires footer `coords`)                                                                                                                                                                                                                                                                                                  |
-| `"filter": { "ge": 0, "lt": 40 }` / `{ "is_null": true }`         | Cell-value predicate (AND of closed keys: `eq`/`ne`/`lt`/`le`/`gt`/`ge`, `is_null`/`is_not_null`). Planner **skips** chunks whose zone min/max/null cannot match (missing zones → no skip). `ReadPlan.zone_filter_skipped_chunks` reports those drops. Kept chunks are then filtered **per cell**: tier-A/B folds ignore non-matches; materialize and transform keep the selection shape and write **NaN** (`f16`/`f32`/`f64`) or the dataset fill (integers; refused when no fill is set) into non-matching cells. No SQL / expression strings.                        |
+| `"filter": { "ge": 0, "lt": 40 }` / `{ "is_null": true }`         | Cell-value predicate (AND of closed keys: `eq`/`ne`/`lt`/`le`/`gt`/`ge`, `is_null`/`is_not_null`). Planner **skips** chunks whose zone min/max/null cannot match (missing zones → no skip). `ReadPlan.zone_filter_skipped_chunks` reports those drops. Kept chunks are then filtered **per cell**: tier-A/B folds, `median`, `quantile`, and `histogram` ignore non-matches; materialize and transform keep the selection shape and write **NaN** (`f16`/`f32`/`f64`) or the dataset fill (integers; refused when no fill is set) into non-matching cells. No SQL / expression strings.                        |
 | `"label_filter": { "axis": "station", "eq": "nyc" }` | Footer coord-label equality (0.6.6). Pandas-style `axis_labels == eq` (all matching positions, not a contiguous slice). Closed keys only (`axis` / `eq`). AND with cell `filter` and geometric `selection`. Optional `coord_label_postings` in `INDEX.json` skip chunks that lack the label (`index_filter_skipped_chunks`); missing index still matches from footer. |
 | `"group_by": ["col"], "sum": []`                                 | One sum per `col` index. Empty reduction axes mean the complement of `group_by`. Together they must cover the rank. Tier-A/B uses `streaming_fold`; `execution.group_count` is the group-axis product. Not valid with `transform`, `covariance`, or `correlation`. |
 | `"group_by": {"by":"labels","axes":["col"]}, "sum": []`          | One sum per distinct `col` coordinate label (0.6.2). Repeated labels collapse. Requires footer `coords` on those axes (fail closed if missing). `group_count` is the product of distinct-label counts. Closed keys only (`by` / `axes`); `by` must be `labels`. |
@@ -660,6 +660,8 @@ Histogram example (equal-width bins from per-cell min/max; scalar returns edges)
 { "dataset": "a", "histogram": { "axis": 0, "bins": 10 } }
 ```
 
+`median` and `quantile` skip NaN and return NaN when no values remain. `histogram` counts only finite values inside `[min, max]`; without an explicit range it spans the finite values, and returns zero counts with NaN edges when there are none. All three ignore cells rejected by `filter` or `label_filter` and work on every dtype.
+
 Example:
 
 ```json
@@ -724,7 +726,7 @@ New ops should declare which **implementation tier** they use. That keeps “hug
 
 ### Tier 2 — tensor stats (shipped)
 
-**Shipped (index ops):** `arg_min`, `arg_max` (scalar logical index; partial = index within reduced axes fiber).
+**Shipped (index ops):** `arg_min`, `arg_max` (scalar logical index; partial = index within reduced axes fiber). Ties return the lowest index. `min`, `max`, `arg_min`, and `arg_max` skip NaN; when every value is NaN, `min`/`max` return NaN and `arg_min`/`arg_max` return the lowest index.
 
 | Op                           | Tier (typical) | Notes                                                                    |
 | ---------------------------- | -------------- | ------------------------------------------------------------------------ |

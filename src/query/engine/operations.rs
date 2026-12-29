@@ -242,6 +242,28 @@ fn run_materialize_required_operation(
         dtype,
         execution,
     } = *input;
+    // A dense integer buffer cannot mark rejected cells unambiguously, so filtered
+    // integer stats read the kept cells directly and preview them like a filtered fold.
+    if dtype.is_integer() && (plan.cell_filter.is_some() || plan.label_eq.is_some()) {
+        let (values, bytes) = materialize::stats::filtered_values_as_f64(mmap, plan, dtype)?;
+        let operation = materialize::stats::run_tier_c_values(values, plan, op)?;
+        let policy =
+            fold::fold_policy::FoldIoPolicy::resolve(plan, budget, execution, dtype, false)?;
+        let kind = fold::reduction::ReductionKind::Count;
+        let mut folded =
+            dispatch::scalar_fold(mmap, plan, max_preview, kind, dtype, &policy, None)?;
+        folded.operation = operation;
+        folded.total_bytes_read_from_disk = bytes;
+        return Ok(fold_outcome_to_preview(FoldPreviewInput {
+            folded,
+            strategy: budget::MemoryStrategy::InMemoryMaterialize,
+            budget: *budget,
+            plan,
+            dtype,
+            fold_policy: policy,
+            device_route: device::resolve_device_route(execution, plan, dtype, Some(op)),
+        }));
+    }
     let materialized =
         materialize::materialize_logical_selection(mmap, plan, budget, allowlist, dtype)?;
     let bundle = materialize::preview_from_materialized(

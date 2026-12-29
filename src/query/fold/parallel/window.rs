@@ -169,7 +169,7 @@ fn scatter_value(
             u64::try_from(li).map_err(|_| TetError::Validation("axis coord overflow".into()))?;
         let (w0, w1) = window_geometry::covering_window_bounds(axis_c, ctx.layout)?;
         for (cell, count) in cells[w0..w1].iter_mut().zip(&mut real_counts[w0..w1]) {
-            cell.push_f64(v);
+            cell.push_kind(v, ctx.kind);
             *count = count.saturating_add(1);
         }
         return Ok(());
@@ -180,7 +180,7 @@ fn scatter_value(
     let (w0, w1) = window_geometry::covering_window_bounds(axis_c, ctx.layout)?;
     for w in w0..w1 {
         let oi = window_geometry::window_reduced_index(&coords, w, ctx.layout)?;
-        cells[oi].push_f64(v);
+        cells[oi].push_kind(v, ctx.kind);
         real_counts[oi] = real_counts[oi].saturating_add(1);
     }
     Ok(())
@@ -355,37 +355,6 @@ fn preview_raw_parts(preview: &mut shared::FoldPreviewBuffer) -> (usize, usize) 
     }
 }
 
-fn validate_parallel_preview(
-    visit: WindowVisit,
-    saw_any: bool,
-    preview: &shared::FoldPreviewBuffer,
-    preview_cap: usize,
-) -> Result<(), TetError> {
-    match (visit, preview) {
-        (WindowVisit::F32, shared::FoldPreviewBuffer::F32(buf)) => {
-            shared::validate_fold_preview(saw_any, buf, preview_cap)
-        }
-        (WindowVisit::F64, shared::FoldPreviewBuffer::F64(buf)) => {
-            shared::validate_fold_preview_f64(saw_any, buf, preview_cap)
-        }
-        (WindowVisit::F16, shared::FoldPreviewBuffer::F16(buf)) => {
-            shared::validate_fold_preview_f16(saw_any, buf, preview_cap)
-        }
-        (WindowVisit::Int(_), _) => {
-            if saw_any {
-                Ok(())
-            } else {
-                Err(TetError::Validation(
-                    "operation requires at least one decoded value from the read plan".into(),
-                ))
-            }
-        }
-        _ => Err(TetError::Validation(
-            "internal: parallel window preview dtype mismatch".into(),
-        )),
-    }
-}
-
 /// Rayon windowed scan over planned chunks.
 ///
 /// Returns merged accumulators + `real_counts`; the sequential window fold still
@@ -434,7 +403,7 @@ pub(crate) fn scan_window_cells_parallel(
         }
     };
 
-    validate_parallel_preview(visit, saw_any, &preview, preview_cap)?;
+    shared::require_fold_input(saw_any)?;
     Ok(WindowParallelScan {
         value_cells,
         arg_cells,

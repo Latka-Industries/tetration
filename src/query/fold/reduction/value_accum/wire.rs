@@ -10,17 +10,26 @@ use super::ValueAccum;
 pub struct ValueAccumWire {
     pub count: usize,
     pub finite_count: usize,
+    #[serde(with = "crate::query::fold::reduction::wire_f64")]
     pub sum: f64,
+    #[serde(with = "crate::query::fold::reduction::wire_f64")]
     pub welford_count_f: f64,
+    #[serde(with = "crate::query::fold::reduction::wire_f64")]
     pub welford_mean: f64,
+    #[serde(with = "crate::query::fold::reduction::wire_f64")]
     pub welford_m2: f64,
+    #[serde(with = "crate::query::fold::reduction::wire_f64")]
     pub product: f64,
+    #[serde(with = "crate::query::fold::reduction::wire_f64")]
     pub norm_l1: f64,
+    #[serde(with = "crate::query::fold::reduction::wire_f64")]
     pub norm_l2_sq: f64,
     pub all_finite: bool,
     pub any_nan: bool,
     pub any_inf: bool,
+    #[serde(with = "crate::query::fold::reduction::wire_f64")]
     pub min: f64,
+    #[serde(with = "crate::query::fold::reduction::wire_f64")]
     pub max: f64,
     pub have_min_max: bool,
     pub match_count: usize,

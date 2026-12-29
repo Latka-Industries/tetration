@@ -7,6 +7,26 @@
 - Bench smoke timing history on GitHub Pages via `github-action-benchmark`; `bench-large` now also writes `chart.json` next to `report.json` (THI-896).
 - Manual CI bench smoke workflow (`.github/workflows/bench-smoke.yml`, `workflow_dispatch` only): Ubuntu small-tier CPU `bench-large` via `.github/scripts/bench-smoke.sh`, with downloadable `report.md` / `report.json` (THI-895). Large/extra benches stay local.
 
+### Fixed
+
+- Per-axis reductions on `u8`, `u16`, `i16`, `u32`, and `u64` now decode the stored type (they were read as `i32`) and return a preview of that type.
+- Reads, spills, and reductions with a preview no longer fail with "unset elements" when float data contains NaN. Missing chunks are detected from tile geometry.
+- `arg_min` / `arg_max` return the lowest index on ties regardless of chunk layout or parallelism, and skip NaN.
+- `min` / `max` skip NaN on every CPU path and return NaN when all values are NaN. SIMD paths previously depended on the CPU architecture.
+- Out-of-core `count` on `u8`, `u16`, and `i16` no longer undercounts or panics, and out-of-core previews follow row-major order for tiled chunks.
+- `i32` sums on ARM64 keep full precision above 2^24, and `u64` sums on x86-64 handle values above `i64::MAX`.
+- `any_nan` / `any_inf` report the full `operation_element_count`, and `var` / `std` / `nan_std` of a single NaN or infinite value return NaN on every path.
+- Multiprocess distributed folds no longer fail when a worker's partial result holds NaN or infinity.
+- Reductions accept input byte slices at any alignment.
+- `median` and `quantile` skip NaN, which previously made their results unpredictable, and `quantile` interpolates correctly between infinite or very large values.
+- `histogram` no longer counts NaN or values outside `min`/`max`, and no longer puts every value in the first bin when the range is smaller than about 2e-16.
+- `median`, `quantile`, and `histogram` use only the cells a filter keeps, including on integer datasets without a fill value.
+- `median`, `quantile`, `histogram`, `covariance`, and `correlation` now work on `f16`, `u32`, and `u64`.
+- GPU reductions include chunks that fell back to the CPU, follow the CPU rules for NaN and infinity, and return previews in row-major order. Multi-GPU `var` / `std` no longer panic.
+- `transform` with an `execution.device` hint no longer panics.
+- Multiprocess distributed reads keep NaN and infinite values and apply `filter` / `label_filter`. Sharded folds refuse per-axis, `group_by`, and `window` reductions, which they had computed as one scalar, and resolve `null_count` fill from the dataset.
+- `nan_mean`, `nan_std`, `nan_count`, `inf_count`, and `null_count` now return correct results on the per-axis and windowed fold paths, and on the `f64`, `f16`, and integer scalar fold paths that previously returned NaN or 0.
+
 ## [0.8.3] - 2026-10-25
 
 ### Added

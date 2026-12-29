@@ -153,7 +153,11 @@ pub fn resolve_device_route(
     }
 
     let scalar_kind = operation.and_then(|op| {
-        if op.axes().is_empty() && !op.requires_materialize() {
+        if op.axes().is_empty()
+            && !op.requires_materialize()
+            && !op.requires_transform()
+            && !matches!(op, Operation::NullCount { fill: None, .. })
+        {
             Some(ReductionKind::from(op))
         } else {
             None

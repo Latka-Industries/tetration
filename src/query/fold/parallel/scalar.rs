@@ -68,12 +68,7 @@ impl ScalarFoldVisit {
                     reduction::ReductionKind::ArgMin | reduction::ReductionKind::ArgMax => {
                         self.push_arg(ctx.arg, li, val, ctx.kind);
                     }
-                    reduction::ReductionKind::NanCount => ctx.value.push_nan_f64(val),
-                    reduction::ReductionKind::InfCount => ctx.value.push_inf_f64(val),
-                    reduction::ReductionKind::NullCount { fill } => {
-                        ctx.value.push_null_f64(val, fill);
-                    }
-                    _ => self.push_value(ctx.value, val),
+                    _ => ctx.value.push_kind(val, ctx.kind),
                 }
                 Ok(())
             }),
@@ -99,13 +94,6 @@ impl ScalarFoldVisit {
                 visit(li, f64::from(v))
             }),
             Self::Int(v) => v.visit_chunk_as_f64(mmap, plan, c, visit),
-        }
-    }
-
-    fn push_value(self, acc: &mut reduction::ValueAccum, v: f64) {
-        match self {
-            Self::F32 => acc.push(v as f32),
-            Self::F64 | Self::F16 | Self::Int(_) => acc.push_f64(v),
         }
     }
 
@@ -159,38 +147,28 @@ impl ScalarFoldVisit {
         total_bytes_read_from_disk: u64,
         operation: OperationPreviewFields,
     ) -> Result<shared::FoldPlanOutcome, TetError> {
-        let preview_cap = previews.preview_cap;
         match self {
-            Self::F32 => {
-                shared::validate_fold_preview(true, &previews.f32, preview_cap)?;
-                Ok(shared::build_fold_plan_outcome(
-                    previews.f32,
-                    max_preview,
-                    n,
-                    total_bytes_read_from_disk,
-                    operation,
-                ))
-            }
-            Self::F64 => {
-                shared::validate_fold_preview_f64(true, &previews.f64, preview_cap)?;
-                Ok(shared::build_fold_plan_outcome_typed(
-                    shared::FoldPreviewBuffer::F64(previews.f64),
-                    max_preview,
-                    n,
-                    total_bytes_read_from_disk,
-                    operation,
-                ))
-            }
-            Self::F16 => {
-                shared::validate_fold_preview_f16(true, &previews.f16, preview_cap)?;
-                Ok(shared::build_fold_plan_outcome_typed(
-                    shared::FoldPreviewBuffer::F16(previews.f16),
-                    max_preview,
-                    n,
-                    total_bytes_read_from_disk,
-                    operation,
-                ))
-            }
+            Self::F32 => Ok(shared::build_fold_plan_outcome(
+                previews.f32,
+                max_preview,
+                n,
+                total_bytes_read_from_disk,
+                operation,
+            )),
+            Self::F64 => Ok(shared::build_fold_plan_outcome_typed(
+                shared::FoldPreviewBuffer::F64(previews.f64),
+                max_preview,
+                n,
+                total_bytes_read_from_disk,
+                operation,
+            )),
+            Self::F16 => Ok(shared::build_fold_plan_outcome_typed(
+                shared::FoldPreviewBuffer::F16(previews.f16),
+                max_preview,
+                n,
+                total_bytes_read_from_disk,
+                operation,
+            )),
             Self::Int(IntVisit::I32) => Ok(shared::build_fold_plan_outcome_typed(
                 shared::FoldPreviewBuffer::I32(previews.i32),
                 max_preview,
@@ -245,7 +223,6 @@ impl ScalarFoldVisit {
 }
 
 struct ParallelScalarFoldPreviews {
-    preview_cap: usize,
     f32: Vec<f32>,
     f64: Vec<f64>,
     f16: Vec<half::f16>,
@@ -261,7 +238,6 @@ struct ParallelScalarFoldPreviews {
 impl ParallelScalarFoldPreviews {
     fn new(preview_cap: usize, visit: ScalarFoldVisit) -> (Self, usize, usize) {
         let mut previews = Self {
-            preview_cap,
             f32: vec![f32::NAN; preview_cap],
             f64: vec![f64::NAN; preview_cap],
             f16: vec![half::f16::NAN; preview_cap],

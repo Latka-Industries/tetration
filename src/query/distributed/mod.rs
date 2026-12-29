@@ -11,7 +11,7 @@
 //! Product boundary: [`docs/distributed_boundary.md`](../../../docs/distributed_boundary.md).
 
 mod dense;
-mod harness;
+pub(crate) mod harness;
 mod job;
 mod merge;
 mod shard;

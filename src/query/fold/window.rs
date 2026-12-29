@@ -188,7 +188,7 @@ fn fold_window_parallel(
                 TetError::Validation("internal: parallel window value scan missing cells".into())
             })?;
             inject_pad_slots(ctx.layout, ctx.pad_value, cells.len(), |oi, _fiber, pad| {
-                cells[oi].push_f64(pad);
+                cells[oi].push_kind(pad, ctx.kind);
                 Ok(())
             })?;
             let reduced: Vec<f64> = cells
@@ -244,11 +244,11 @@ fn fold_window_sequential(
             let mut cells = vec![reduction::ValueAccum::default(); ctx.layout.out_len];
             let (saw_any, total_bytes, real_counts) =
                 scan_window_cells(ctx, &mut preview, |oi, _axis_c, _w, v| {
-                    cells[oi].push_f64(v);
+                    cells[oi].push_kind(v, ctx.kind);
                     Ok(())
                 })?;
             inject_pad_slots(ctx.layout, ctx.pad_value, cells.len(), |oi, _fiber, pad| {
-                cells[oi].push_f64(pad);
+                cells[oi].push_kind(pad, ctx.kind);
                 Ok(())
             })?;
             let reduced: Vec<f64> = cells
@@ -269,7 +269,7 @@ fn fold_window_sequential(
             )
         }
     };
-    preview.validate(saw_any)?;
+    shared::require_fold_input(saw_any)?;
     Ok(preview.into_outcome(ctx.max_preview, n, total_bytes, operation))
 }
 
@@ -458,29 +458,6 @@ impl WindowPreview {
             Self::U64(buf) => {
                 if li < buf.len() {
                     buf[li] = v as u64;
-                }
-            }
-        }
-    }
-
-    fn validate(&self, saw_any: bool) -> Result<(), TetError> {
-        match self {
-            Self::F32(buf) => shared::validate_fold_preview(saw_any, buf, buf.len()),
-            Self::F64(buf) => shared::validate_fold_preview_f64(saw_any, buf, buf.len()),
-            Self::F16(buf) => shared::validate_fold_preview_f16(saw_any, buf, buf.len()),
-            Self::I32(_)
-            | Self::I64(_)
-            | Self::U8(_)
-            | Self::U16(_)
-            | Self::I16(_)
-            | Self::U32(_)
-            | Self::U64(_) => {
-                if saw_any {
-                    Ok(())
-                } else {
-                    Err(TetError::Validation(
-                        "operation requires at least one decoded value from the read plan".into(),
-                    ))
                 }
             }
         }

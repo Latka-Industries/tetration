@@ -18,7 +18,7 @@ use crate::catalog::read_tet_summary_v1;
 use crate::layout::mmap_file_read;
 use crate::query::decode::chunk_decode::{fold_planned_chunk_f32, fold_planned_chunk_f64};
 use crate::query::engine::budget::{ExecutionBudget, MemoryStrategy};
-use crate::query::engine::plan_read_for_document;
+use crate::query::engine::plan_resolved_read;
 use crate::query::fold::fold_policy::FoldIoPolicy;
 use crate::query::fold::reduction::{ArgIndexAccum, ReductionKind, ValueAccum};
 use crate::query::materialize::stats::run_tier_c_operation;
@@ -37,7 +37,7 @@ use super::dense::{
 use super::job::{WORKER_PROTOCOL_V1, WorkerJobV1, WorkerPartialV1, WorkerPinV1};
 use super::merge::{
     FoldPartialState, finish_fold_partial, merge_fold_partials, operation_is_dense_distributable,
-    operation_is_shard_mergeable,
+    operation_is_shard_mergeable, shard_fold_kind,
 };
 use super::shard::{ShardPartition, plan_chunk_shards, split_read_plan};
 use super::spill::refuse_distributed_spill;
@@ -142,6 +142,15 @@ fn open_worker_pin(job: &WorkerJobV1) -> Result<(PathBuf, memmap2::Mmap), TetErr
     Ok((path, mmap))
 }
 
+fn refuse_partitioned_fold(doc: &QueryDocument) -> Result<(), TetError> {
+    if doc.group_by.is_some() || doc.window.is_some() {
+        return Err(TetError::Validation(
+            "sharded folds support scalar reductions only (no axes, group_by, or window)".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn worker_partial_fold(job: &WorkerJobV1, partial: FoldPartialState) -> WorkerPartialV1 {
     WorkerPartialV1 {
         protocol: WORKER_PROTOCOL_V1,
@@ -183,22 +192,28 @@ pub fn execute_worker_job_v1(job: &WorkerJobV1) -> Result<WorkerPartialV1, TetEr
     }
     refuse_distributed_spill(job.document.write.as_ref())?;
     let (_path, mmap) = open_worker_pin(job)?;
-    let planned = plan_read_for_document(&job.document, &mmap)?;
+    let (planned, doc) = plan_resolved_read(&job.document, &mmap)?;
     let dtype = ElementDtype::from_wire(planned.dtype)?;
+    // Filters are not serialized on `ReadPlan`, so rebuild them from the document.
+    let mut plan = job.plan.clone();
+    plan.cell_filter = planned.read_plan.cell_filter.or(plan.cell_filter);
+    plan.label_eq = planned.read_plan.label_eq.or(plan.label_eq);
+    plan.dataset_fill = planned.read_plan.dataset_fill.or(plan.dataset_fill);
 
-    match job.document.operation.as_ref() {
+    match doc.operation.as_ref() {
         None => {
             if dtype != ElementDtype::F32 {
                 return Err(TetError::Validation(
                     "distributed dense materialize currently supports f32 only".into(),
                 ));
             }
-            let dense = materialize_shard_dense_f32(&mmap, &job.plan)?;
+            let dense = materialize_shard_dense_f32(&mmap, &plan)?;
             Ok(worker_partial_dense(job, dense))
         }
         Some(op) if operation_is_shard_mergeable(op) => {
-            let kind = ReductionKind::from(op);
-            let partial = fold_shard_to_partial(&mmap, &job.plan, kind, dtype)?;
+            refuse_partitioned_fold(&doc)?;
+            let kind = shard_fold_kind(op)?;
+            let partial = fold_shard_to_partial(&mmap, &plan, kind, dtype)?;
             Ok(worker_partial_fold(job, partial))
         }
         Some(op) if op.requires_materialize() => {
@@ -207,7 +222,7 @@ pub fn execute_worker_job_v1(job: &WorkerJobV1) -> Result<WorkerPartialV1, TetEr
                     "distributed dense materialize currently supports f32 only".into(),
                 ));
             }
-            let dense = materialize_shard_dense_f32(&mmap, &job.plan)?;
+            let dense = materialize_shard_dense_f32(&mmap, &plan)?;
             Ok(worker_partial_dense(job, dense))
         }
         Some(op) if op.requires_transform() => Err(TetError::Validation(
@@ -242,7 +257,7 @@ pub fn execute_sharded_scalar_fold_local(
     }
     refuse_distributed_spill(write)?;
     let n_shards = n_shards.max(1);
-    let kind = ReductionKind::from(op);
+    let kind = shard_fold_kind(op)?;
     let specs = plan_chunk_shards(plan.chunks.len(), n_shards, partition);
     let allow_empty = plan.cell_filter.is_some() || plan.label_eq.is_some();
     let mut merged = FoldPartialState::empty();
@@ -524,6 +539,16 @@ pub fn execute_sharded_scalar_fold_multiprocess(
         ));
     }
     refuse_distributed_spill(write)?;
+    refuse_partitioned_fold(doc)?;
+    let mut resolved = op.clone();
+    if let Operation::NullCount {
+        fill: fill @ None, ..
+    } = &mut resolved
+    {
+        *fill = plan.dataset_fill;
+    }
+    let op = &resolved;
+    shard_fold_kind(op)?;
     let n_shards = n_shards.max(1);
     let pin = pin_for_tet(tet_path)?;
     let specs = plan_chunk_shards(plan.chunks.len(), n_shards, partition);

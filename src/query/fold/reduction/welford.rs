@@ -37,11 +37,12 @@ impl WelfordAccum {
         self.m2 += delta * delta2;
     }
 
-    /// Population variance (`ddof = 0`); `0.0` for a single sample.
+    /// Population variance (`ddof = 0`); `0.0` for a single finite sample and NaN
+    /// for a single NaN or infinite one.
     #[must_use]
     pub fn population_variance(&self) -> f64 {
         if self.count_f <= 1.0 {
-            0.0
+            if self.mean.is_finite() { 0.0 } else { f64::NAN }
         } else {
             self.m2 / self.count_f
         }

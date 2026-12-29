@@ -6,6 +6,7 @@ use crate::query::types::OperationPreviewFields;
 #[serde(rename_all = "snake_case")]
 pub struct ArgIndexAccumWire {
     pub have: bool,
+    #[serde(with = "crate::query::fold::reduction::wire_f64")]
     pub best_val: f64,
     pub best_idx: u64,
 }
@@ -18,6 +19,22 @@ pub(crate) struct ArgIndexAccum {
     best_idx: u64,
 }
 
+/// Whether candidate `(value, index)` beats the current best. Independent of visit
+/// order: NaN loses to any number (matching `min`/`max`) and ties go to the lower index.
+fn arg_wins(kind: ReductionKind, (v, idx): (f64, u64), (best, best_idx): (f64, u64)) -> bool {
+    match (v.is_nan(), best.is_nan()) {
+        (true, true) => idx < best_idx,
+        (true, false) => false,
+        (false, true) => true,
+        (false, false) if v == best => idx < best_idx,
+        (false, false) => match kind {
+            ReductionKind::ArgMin => v < best,
+            ReductionKind::ArgMax => v > best,
+            _ => false,
+        },
+    }
+}
+
 impl ArgIndexAccum {
     pub fn is_empty(&self) -> bool {
         !self.have
@@ -28,22 +45,10 @@ impl ArgIndexAccum {
     }
 
     pub fn push_f64(&mut self, idx: u64, v: f64, kind: ReductionKind) {
-        if !self.have {
+        if !self.have || arg_wins(kind, (v, idx), (self.best_val, self.best_idx)) {
             self.best_val = v;
             self.best_idx = idx;
             self.have = true;
-            return;
-        }
-        match kind {
-            ReductionKind::ArgMin if v < self.best_val => {
-                self.best_val = v;
-                self.best_idx = idx;
-            }
-            ReductionKind::ArgMax if v > self.best_val => {
-                self.best_val = v;
-                self.best_idx = idx;
-            }
-            _ => {}
         }
     }
 
@@ -76,14 +81,14 @@ impl ArgIndexAccum {
         if !other.have {
             return;
         }
-        if !self.have {
+        if !self.have
+            || arg_wins(
+                kind,
+                (other.best_val, other.best_idx),
+                (self.best_val, self.best_idx),
+            )
+        {
             *self = *other;
-            return;
-        }
-        match kind {
-            ReductionKind::ArgMin if other.best_val < self.best_val => *self = *other,
-            ReductionKind::ArgMax if other.best_val > self.best_val => *self = *other,
-            _ => {}
         }
     }
 

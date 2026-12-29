@@ -172,7 +172,7 @@ pub(super) mod x86 {
         accum_f64_quad(sum, sumsq, lo_arr, hi_arr);
     }
 
-    /// Two `i64` / `u64` lanes as `f64` (SSE2).
+    /// Two `i64` lanes as `f64` (SSE2).
     #[inline]
     pub unsafe fn accum_i64x2(sum: &mut f64, sumsq: &mut f64, ptr: *const i64) {
         // SAFETY: caller aligns `ptr` to a 2-lane chunk inside the slice.
