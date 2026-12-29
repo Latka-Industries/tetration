@@ -156,6 +156,24 @@ Results (gitignored):
 - `fixtures/bench_results/runs/<git>_<timestamp>/report.md` — archived markdown
 - `fixtures/bench_results/runs/<git>_<timestamp>/report.json` — same run, machine-readable
 
+## CI / local smoke (THI-895)
+
+Manual GitHub Actions job [`.github/workflows/bench-smoke.yml`](../.github/workflows/bench-smoke.yml)
+(`workflow_dispatch` only — no schedule, not part of the PR Test Suite):
+
+- Ubuntu + Rust 1.95 + Python 3.13
+- `uv run --directory fixtures bench-large --tier small --ops default --tet-device cpu`
+- Uploads `fixtures/bench_results/` (`report.md` / `report.json`)
+- Fails if generate, convert, query, or the spec value check fails
+- Does **not** fail on noisy timing; large (~6.7 GiB) and extra (~20 GiB) benches stay local (`mise bench:*`)
+
+```bash
+# local equivalent
+cargo build --release
+uv sync --directory fixtures
+uv run --directory fixtures bench-large --tier small --ops default --tet-device cpu
+```
+
 Workload contract (committed, no blobs): `fixtures/benchmark/spec.json` — seeds, element counts, expected mean. Each case is verified after generate.
 
 Report header lists CPU, RAM, query/convert workers (`--jobs 0` = auto), and GPU. Convert `--jobs 0` resolves to host parallelism (capped at 64), same as `tet convert`.
