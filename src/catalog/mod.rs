@@ -13,6 +13,7 @@ pub mod execution;
 mod file_layout;
 mod history;
 mod index;
+mod merge_metadata;
 pub mod metadata;
 pub mod package;
 pub mod package_semantics;
@@ -57,6 +58,7 @@ pub use history::{
     write_footer_blob,
 };
 pub use index::{CHUNK_INDEX_HEADER_V1, ChunkIndexEntryV1, ChunkIndexHeaderV1};
+pub use merge_metadata::MetadataConflict;
 pub use metadata::{
     CoordAxisV1, DatasetMetadataV1, FileMetadataV1, MetadataLimitsV1, TetMetadataV1,
 };
@@ -511,6 +513,9 @@ pub enum CatalogError {
     /// Dtype/shape change vs sealed `CURRENT` without opt-in replace (decision E).
     #[error("{0}")]
     SchemaConflict(crate::catalog::shard::SchemaConflict),
+    /// Merge sources carry different metadata for the same dataset.
+    #[error("{0}")]
+    MetadataConflict(Box<MetadataConflict>),
     #[error("not a tetration package (missing PROTOCOL): {0}")]
     NotAPackage(std::path::PathBuf),
     #[error("package path already exists: {0}")]

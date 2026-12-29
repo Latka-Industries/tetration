@@ -49,6 +49,7 @@ mod fs_device;
 mod gc;
 mod job;
 mod layout_roundtrip;
+mod merge_metadata;
 mod metadata;
 mod package;
 mod package_verify;

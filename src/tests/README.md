@@ -8,6 +8,7 @@
 | ---------------------------------------------------------- | --------------------------------------- |
 | `fixture.rs`, `query_fixtures.rs`, `small_tet_fixtures.rs` | Shared `.tet` bytes and query documents |
 | `catalog.rs`, `session.rs`, `metadata.rs`                  | Writers, readers, footer metadata       |
+| `merge_metadata.rs`                                        | Metadata kept across multi-part merge   |
 | `query.rs`, `fold.rs`, `reduction.rs`, `covariance.rs`     | Query execution and aggregates          |
 | `reduction_matrix*.rs`                                     | Every reduction × dtype × fold path     |
 | `resolve_axes.rs`, `resolve_selection.rs`                  | Selection resolution                    |

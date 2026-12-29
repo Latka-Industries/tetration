@@ -144,6 +144,19 @@ example.tet.d/
 
 **Stale lock:** if `publishing/<G>/` is older than N and heartbeat is dead, `tet verify` / `tet repair` may **quarantine** the dir. Taking over requires explicit **`--force`** (decision **G**). On `PackageStore`, the same rule is [`PublishOptions::force`](../src/catalog/store/publish_lock.rs) via `begin_publish_store` / `publish_staged_parts_with_options` (0.3.2).
 
+### Merged metadata
+
+A publish of one part keeps that part's footer as it is. When `merge_tet_files` combines two or more parts (local and object-store publish), it writes the merged footer `metadata` before zone maps and secondary indexes are built, so both see it.
+
+- **Dataset metadata.** Each dataset keeps its `attrs` (including `tetration_categories` and `_FillValue`), `dim_names`, and `coords`. Entries that name no dataset in their own part are dropped.
+- **Same dataset in several parts.** `attrs` and `coords` are combined key by key, and `dim_names` as a whole. A value that only one part sets is kept. Equal values are kept once. Different values for the same key or for `dim_names` **reject** the publish (`CatalogError::MetadataConflict`), naming the dataset, the field, and both parts. `--replace` does not override this.
+- **Same meaning under different keys.** The publish is also rejected when the combination would change a part's effective fill value (`_FillValue`, `missing_value`, `fill_value`) or the coordinates it resolves for an axis, for example `coords.time` in one part and different labels under `coords.0` in another.
+- **File-level metadata.** `metadata.file` fields `tool`, `library_version`, and `created_at` are each kept only when every part has the same value. Otherwise that field is omitted. Differences here never fail a publish.
+- **Limits.** The merged metadata must fit [`MetadataLimitsV1`](../src/catalog/metadata.rs), including 256 datasets with metadata, 64 attrs per dataset, and 16 MiB in total. Metadata that does not fit the 64 KiB footer is spilled. Exceeding a limit rejects the publish, and nothing is truncated.
+- **Other footer content.** Per-part `history` rows and embedded indexes are not carried over. `MANIFEST` records the part ids, and indexes are rebuilt at seal.
+
+Metadata is compared only within one publish set. A later generation may carry different metadata for the same dataset. `tet publish --dry-run` runs the same metadata checks.
+
 ### Crash behavior
 
 | Failure | Result |
@@ -197,6 +210,7 @@ example.tet.d/
 | Generation sealed with no secondary-index field (pre-0.4.5 manifest) | **Warn** (advisory) | `secondary_indexes` |
 | Overlapping claims with differing bytes at publish time | **Error** (publish reject) | — (never seals) |
 | Overlapping claims with identical bytes | **OK** (idempotent) | — |
+| Conflicting metadata for one dataset across parts | **Error** (publish reject) | — (never seals) |
 | Duplicate chunk coords inside sealed `packed.tet` | **Error** | `chunk_coords` |
 | `MANIFEST` part ids missing from staging | **OK** if `packed.tet` verifies (decision **D**) | — |
 | Incomplete `publishing/<G>/` (live lock) | **Warn** | `publishing_incomplete` |
@@ -218,7 +232,7 @@ Library: [`verify_tet_package`](../src/verify/package.rs). CLI: `tet verify path
 | Command | Role |
 | ------- | ---- |
 | `tet ingest` | Shard writer → `staging/` |
-| `tet publish` | Freeze part list → build `packed.tet` → flip `CURRENT` (`--dry-run` = claim/schema checks only; `--replace NAME` = opt-in dtype/shape change vs CURRENT; `--abort --generation G` drops a stuck lock) |
+| `tet publish` | Freeze part list → build `packed.tet` → flip `CURRENT` (`--dry-run` = claim/schema/metadata checks only; `--replace NAME` = opt-in dtype/shape change vs CURRENT; `--abort --generation G` drops a stuck lock) |
 | `tet compact` | Optional merge of parts **during** publish (not a separate visibility step) |
 | `tet pack` | Copy sealed `G`’s `packed.tet` → standalone `.tet` (optional `--remove-package` after verified copy) |
 | `tet gc` | Local `.tet.d`: drop leftover `staging/` and sealed generations older than `CURRENT` / `CURRENT-1` (dry-run; `--apply`). `s3://bucket/prefix` uses [`prune_store`](../src/catalog/store/prune.rs) with the same retention; pass `--protect-generation G` for an open pin this process cannot see. Does not write `CURRENT`. |

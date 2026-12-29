@@ -10,7 +10,9 @@ use std::path::Path;
 
 use super::dataset::{self, RawArrayWrite};
 use super::execution::FileExecutionSettingsV1;
+use super::history::write_footer_blob;
 use super::index::ChunkIndexEntryV1;
+use super::merge_metadata::MetadataMerge;
 use super::stream_write::{ArrayWriteMeta, StreamTileJob};
 use super::tile;
 use super::{
@@ -342,13 +344,29 @@ fn existing_chunk_payload<'a>(
 /// - chunk payloads are byte-identical (decision E idempotent overlap), or
 /// - chunk coordinates are complementary (disjoint shard claims / tiling).
 ///
-/// Differing bytes on the same chunk coord → error. Footers are not preserved. A single source
-/// is copied with [`std::fs::copy`].
+/// Differing bytes on the same chunk coord → error. A single source is copied with
+/// [`std::fs::copy`].
+///
+/// With several sources, dataset metadata (`attrs`, `dim_names`, `coords`) is carried over.
+/// For a dataset in more than one source, fields present in only one are kept and fields
+/// present in both must match. Each `metadata.file` field is kept only when all sources agree.
+/// History rows and embedded indexes are dropped.
 ///
 /// # Errors
 ///
-/// Empty `sources`, conflicting duplicate chunks, invalid inputs, or I/O failures.
+/// Empty `sources`, conflicting duplicate chunks, [`CatalogError::MetadataConflict`], merged
+/// metadata over [`super::MetadataLimitsV1`], invalid inputs, or I/O failures.
 pub fn merge_tet_files(dest: &Path, sources: &[&Path]) -> Result<(), CatalogError> {
+    let labels: Vec<String> = sources.iter().map(|s| s.display().to_string()).collect();
+    merge_labeled_tet_files(dest, sources, &labels)
+}
+
+/// [`merge_tet_files`] naming each source by `labels[i]` in metadata conflicts.
+pub(crate) fn merge_labeled_tet_files(
+    dest: &Path,
+    sources: &[&Path],
+    labels: &[String],
+) -> Result<(), CatalogError> {
     if sources.is_empty() {
         return Err(CatalogError::InvalidWriteSpec(
             "merge_tet_files requires at least one source",
@@ -366,6 +384,7 @@ pub fn merge_tet_files(dest: &Path, sources: &[&Path]) -> Result<(), CatalogErro
     let mut name_to_id: HashMap<String, u64> = HashMap::new();
     let mut file_execution = FileExecutionSettingsV1::default_engine();
     let mut cursor = 0u64;
+    let mut metadata = MetadataMerge::default();
 
     for (source_i, source) in sources.iter().enumerate() {
         let data = std::fs::read(source)?;
@@ -439,8 +458,12 @@ pub fn merge_tet_files(dest: &Path, sources: &[&Path]) -> Result<(), CatalogErro
             }
             .push(&mut entries, &mut payloads, cursor)?;
         }
+        let label = labels.get(source_i).map_or("", String::as_str);
+        metadata.add(label, &summary.datasets, summary.metadata)?;
     }
 
+    // Validate before touching `dest`.
+    let footer = metadata.finish()?;
     rewrite_file(
         dest,
         &all_datasets,
@@ -449,7 +472,9 @@ pub fn merge_tet_files(dest: &Path, sources: &[&Path]) -> Result<(), CatalogErro
         entries,
         &payloads,
         file_execution,
-    )
+    )?;
+    // Spills oversized metadata and writes nothing when there is none.
+    write_footer_blob(dest, &footer)
 }
 
 fn rewrite_file(

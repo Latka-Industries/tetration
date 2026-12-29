@@ -34,7 +34,7 @@ Store key: `generations/{G:08}/INDEX.json`, same id padding as `zone_maps_key`.
 
 `tet pack` still copies only `packed.tet`. A standalone `.tet` has no manifest and no index. This cut does not honor a stray `INDEX.json` beside a standalone file: there is no manifest hash to check it against, and pack does not copy the sidecar. Sibling `ZONE.json` behavior is unchanged. Query `-t pkg.tet.d` (package root) resolves the pinned generation and loads sidecars from that generation directory — same as `-t …/packed.tet`.
 
-Staging writers do not create or update `INDEX.json`. Compact/publish recomputes it from the sealed `packed.tet` (payloads and the footer already in that image) and writes it once. The next generation gets a new file. Sealed bytes are not edited in place. Same rule as zone maps.
+Staging writers do not create or update `INDEX.json`. Compact/publish recomputes it from the sealed `packed.tet` (payloads and the footer already in that image) and writes it once. The next generation gets a new file. Sealed bytes are not edited in place. Same rule as zone maps. A multi-part merge writes the combined footer metadata first, so both see fill values and coordinates ([merged metadata](writer_protocol_v2.md#merged-metadata)).
 
 ## How the planner knows an index exists
 
