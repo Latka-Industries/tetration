@@ -6,9 +6,7 @@ use super::merge::{
     PartialChunkArg, PartialChunkValue, merge_partial_arg_cells, merge_partial_value_cells,
     reduced_cell_index,
 };
-use super::preview::{
-    disjoint_preview_mut, write_disjoint_preview_f32, write_disjoint_preview_f64,
-};
+use super::preview::{ParallelPreview, allocate_preview};
 use super::workers::with_fold_workers;
 use crate::query::decode;
 use crate::query::fold::{partial, partial_geometry, reduction, shared};
@@ -51,13 +49,6 @@ impl PartialFoldVisit {
             Self::F64 => cell.push_f64(fi, v, kind),
         }
     }
-
-    fn write_preview(self, preview_addr: usize, preview_len: usize, li: usize, v: f64) {
-        match self {
-            Self::F32 => write_disjoint_preview_f32(preview_addr, preview_len, li, v as f32),
-            Self::F64 => write_disjoint_preview_f64(preview_addr, preview_len, li, v),
-        }
-    }
 }
 
 struct PartialParallelWork {
@@ -73,8 +64,7 @@ struct PartialParallelCtx<'a> {
     kind: reduction::ReductionKind,
     layout: &'a partial_geometry::PartialAxisLayout,
     shape: &'a [u64],
-    preview_addr: usize,
-    preview_len: usize,
+    preview: ParallelPreview<'a>,
     n: usize,
 }
 
@@ -92,8 +82,7 @@ fn parallel_partial_arg(
                 let mut saw_any = false;
                 let bytes = ctx.visit.visit_chunk(ctx.mmap, ctx.plan, c, |li, v| {
                     saw_any = true;
-                    ctx.visit
-                        .write_preview(ctx.preview_addr, ctx.preview_len, li, v);
+                    ctx.preview.write(li, v);
                     if !fold_keeps_element(ctx.plan, li, v) {
                         return Ok(());
                     }
@@ -146,9 +135,8 @@ fn parallel_partial_value(
                     let mut dummy_arg = reduction::ArgIndexAccum::default();
                     let bytes = match ctx.visit {
                         PartialFoldVisit::F32 => {
-                            let preview: &mut [f32] =
-                                disjoint_preview_mut(ctx.preview_addr, ctx.preview_len);
-                            decode::chunk_decode::fold_planned_chunk_f32(
+                            let preview = ctx.preview.f32_cells();
+                            decode::chunk_decode::fold_planned_chunk_elem::<f32>(
                                 ctx.mmap,
                                 ctx.plan,
                                 c,
@@ -159,9 +147,8 @@ fn parallel_partial_value(
                             )?
                         }
                         PartialFoldVisit::F64 => {
-                            let preview: &mut [f64] =
-                                disjoint_preview_mut(ctx.preview_addr, ctx.preview_len);
-                            decode::chunk_decode::fold_planned_chunk_f64(
+                            let preview = ctx.preview.f64_cells();
+                            decode::chunk_decode::fold_planned_chunk_elem::<f64>(
                                 ctx.mmap,
                                 ctx.plan,
                                 c,
@@ -181,8 +168,7 @@ fn parallel_partial_value(
                 }
                 let bytes = ctx.visit.visit_chunk(ctx.mmap, ctx.plan, c, |li, v| {
                     saw_any = true;
-                    ctx.visit
-                        .write_preview(ctx.preview_addr, ctx.preview_len, li, v);
+                    ctx.preview.write(li, v);
                     if !fold_keeps_element(ctx.plan, li, v) {
                         return Ok(());
                     }
@@ -235,13 +221,16 @@ fn parallel_partial_axis_fold(
     let layout = partial_geometry::partial_axis_layout(plan, axis_labels)?;
     let shape = plan.logical_selection_shape.clone();
     let n = plan.logical_element_count;
-    let preview_cap = max_preview.min(n);
-    let mut f32_preview = vec![f32::NAN; preview_cap];
-    let mut f64_preview = vec![f64::NAN; preview_cap];
-    let (preview_addr, preview_len) = match visit {
-        PartialFoldVisit::F32 => (f32_preview.as_mut_ptr() as usize, f32_preview.len()),
-        PartialFoldVisit::F64 => (f64_preview.as_mut_ptr() as usize, f64_preview.len()),
-    };
+    let mut preview = allocate_preview(
+        match visit {
+            PartialFoldVisit::F32 => crate::utils::dtype::ElementDtype::F32,
+            PartialFoldVisit::F64 => crate::utils::dtype::ElementDtype::F64,
+        },
+        max_preview.min(n),
+    );
+    // SAFETY: each chunk of `plan` is visited once, and workers write only the
+    // indices its chunk visitor yields.
+    let shared_preview = unsafe { ParallelPreview::new(plan, &mut preview)? };
 
     let ctx = PartialParallelCtx {
         mmap,
@@ -250,8 +239,7 @@ fn parallel_partial_axis_fold(
         kind,
         layout: &layout,
         shape: &shape,
-        preview_addr,
-        preview_len,
+        preview: shared_preview,
         n,
     };
     let work = match kind {
@@ -263,22 +251,13 @@ fn parallel_partial_axis_fold(
 
     shared::require_fold_input(plan.is_filtered() || work.saw_any)?;
 
-    match visit {
-        PartialFoldVisit::F32 => Ok(shared::build_fold_plan_outcome(
-            f32_preview,
-            max_preview,
-            n,
-            work.total_bytes,
-            work.operation,
-        )),
-        PartialFoldVisit::F64 => Ok(shared::build_fold_plan_outcome_typed(
-            shared::FoldPreviewBuffer::F64(f64_preview),
-            max_preview,
-            n,
-            work.total_bytes,
-            work.operation,
-        )),
-    }
+    Ok(shared::build_fold_plan_outcome_typed(
+        preview,
+        max_preview,
+        n,
+        work.total_bytes,
+        work.operation,
+    ))
 }
 
 /// Parallel partial-axis fold (`f32`).

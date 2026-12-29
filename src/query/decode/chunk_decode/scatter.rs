@@ -1,5 +1,6 @@
 //! Scatter planned chunk payloads into logical float / integer buffers.
 
+use crate::query::decode::scatter_sink::ScatterSink;
 use crate::query::types::{
     CellPredicate, INTEGER_FILTER_FILL_MSG, PlannedChunkIo, ReadPlan, TetError, fold_keeps_element,
 };
@@ -133,32 +134,33 @@ fn integer_filter_mask<E: IntScatter>(pred: CellPredicate) -> Result<E, TetError
     E::from_fill(fill)
 }
 
-fn scatter_chunk_into<E>(
+pub(crate) fn scatter_chunk_into<E>(
     mmap: &[u8],
     plan: &ReadPlan,
     c: &PlannedChunkIo,
-    out: &mut [E],
+    mut out: impl ScatterSink<E>,
 ) -> Result<u64, TetError>
 where
     E: FloatScatter + ChunkElem,
 {
     visit_planned_chunk_elem::<E, _>(mmap, plan, c, |li, v| {
         if li < out.len() {
-            out[li] = if fold_keeps_element(plan, li, v.to_f64()) {
+            let cell = if fold_keeps_element(plan, li, v.to_f64()) {
                 v
             } else {
                 E::filtered_mask()
             };
+            out.write(li, cell);
         }
         Ok(())
     })
 }
 
-fn scatter_chunk_into_option<E>(
+pub(crate) fn scatter_chunk_into_option<E>(
     mmap: &[u8],
     plan: &ReadPlan,
     c: &PlannedChunkIo,
-    out: &mut [Option<E>],
+    mut out: impl ScatterSink<Option<E>>,
 ) -> Result<u64, TetError>
 where
     E: IntScatter + ChunkElem,
@@ -170,10 +172,13 @@ where
     };
     visit_planned_chunk_elem::<E, _>(mmap, plan, c, |li, v| {
         if li < out.len() {
-            out[li] = Some(match mask {
-                Some(masked) if !fold_keeps_element(plan, li, v.to_f64()) => masked,
-                _ => v,
-            });
+            out.write(
+                li,
+                Some(match mask {
+                    Some(masked) if !fold_keeps_element(plan, li, v.to_f64()) => masked,
+                    _ => v,
+                }),
+            );
         }
         Ok(())
     })

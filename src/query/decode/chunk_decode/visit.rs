@@ -3,6 +3,7 @@
 use crate::catalog::{MAX_NDIM, tile};
 use crate::query::decode::dense_visit::{dense_tile_logical_base, logical_index_unit_step};
 use crate::query::decode::indexing::linear_rm_index;
+use crate::query::decode::scatter_sink::ScatterSink;
 use crate::query::fold::reduction::{ArgIndexAccum, ReductionKind, ValueAccum};
 use crate::query::types::{PlannedChunkIo, ReadPlan, TetError, fold_keeps_element};
 
@@ -104,14 +105,14 @@ where
     Ok(prep.bytes_read)
 }
 
-fn fold_planned_chunk_elem<E>(
+pub(crate) fn fold_planned_chunk_elem<E>(
     mmap: &[u8],
     plan: &ReadPlan,
     c: &PlannedChunkIo,
     kind: ReductionKind,
     value: &mut ValueAccum,
     arg: &mut ArgIndexAccum,
-    preview: &mut [E],
+    mut preview: impl ScatterSink<E>,
 ) -> Result<u64, TetError>
 where
     E: FoldChunkElem,
@@ -128,7 +129,7 @@ where
             for k in 0..prep.nelem {
                 let v = E::read_at(&prep.raw_bytes, k);
                 let li = li_base + k;
-                record_fold_cell(plan, kind, value, arg, preview, li, v);
+                record_fold_cell(plan, kind, value, arg, &mut preview, li, v);
             }
         } else {
             match kind {
@@ -137,9 +138,7 @@ where
                         let v = E::read_at(&prep.raw_bytes, k);
                         let li = li_base + k;
                         E::push_arg(arg, li as u64, v, kind);
-                        if li < preview_len {
-                            preview[li] = v;
-                        }
+                        preview.write(li, v);
                     }
                 }
                 _ => {
@@ -147,7 +146,7 @@ where
                     if preview_len > 0 {
                         let cap = preview_len.saturating_sub(li_base).min(prep.nelem);
                         for k in 0..cap {
-                            preview[li_base + k] = E::read_at(&prep.raw_bytes, k);
+                            preview.write(li_base + k, E::read_at(&prep.raw_bytes, k));
                         }
                     }
                 }
@@ -156,7 +155,7 @@ where
         return Ok(prep.bytes_read);
     }
     visit_prepared_chunk::<E, _>(&prep, plan, |li, v| {
-        record_fold_cell(plan, kind, value, arg, preview, li, v);
+        record_fold_cell(plan, kind, value, arg, &mut preview, li, v);
         Ok(())
     })?;
     Ok(prep.bytes_read)
@@ -167,13 +166,11 @@ pub(super) fn record_fold_cell<E: FoldChunkElem>(
     kind: ReductionKind,
     value: &mut ValueAccum,
     arg: &mut ArgIndexAccum,
-    preview: &mut [E],
+    preview: &mut impl ScatterSink<E>,
     li: usize,
     v: E,
 ) {
-    if li < preview.len() {
-        preview[li] = v;
-    }
+    preview.write(li, v);
     if !fold_keeps_element(plan, li, E::as_f64(v)) {
         return;
     }

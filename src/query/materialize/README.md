@@ -9,6 +9,8 @@ Per-dtype materialize + spill:
 - `materialize_read_plan_f32_le` (+ `_into`, `_parallel` variants)
 - `f64`, `f16`, and integer paths via `int/`
 
+The `_parallel` variants check before any write that planned chunks cover distinct cells. A repeated `chunk_index`, or a logical shape smaller than the selection, is an error. Workers then write single cells through `decode/scatter_sink.rs`.
+
 ## Files
 
 | File / dir                   | Role                                                  |
@@ -17,7 +19,7 @@ Per-dtype materialize + spill:
 | `int/`                       | `u8`–`i64` materialize and integer folds              |
 | `logical.rs`                 | `MaterializedLogical` — type-erased backing for stats |
 | `selection.rs`               | Build logical view from materialized or spill file    |
-| `parallel.rs`                | Rayon chunk workers into shared buffer                |
+| `parallel.rs`                | Rayon chunk workers; rejects overlapping chunks first |
 | `shared.rs`                  | Common decode loop helpers                            |
 | `validate.rs`                | Geometry checks before allocate                       |
 | `stats.rs`                   | Tier-C statistics materialization                     |

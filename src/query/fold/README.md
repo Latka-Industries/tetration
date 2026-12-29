@@ -31,7 +31,7 @@ Chunk-local and merged **scalar reductions** (mean, sum, min, max, variance, nan
 | `partial.rs` | Per-chunk partial state                   |
 | `merge.rs`   | Combine partials (associative reductions) |
 | `scalar.rs`  | Parallel scalar fold driver               |
-| `preview.rs` | Preview sample collection during fold     |
+| `preview.rs` | Shared preview buffer for chunk workers   |
 
 ## Execution tiers (informal)
 

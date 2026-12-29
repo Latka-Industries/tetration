@@ -6,5 +6,6 @@
 pub mod chunk_decode;
 pub mod dense_visit;
 pub mod indexing;
+pub(crate) mod scatter_sink;
 
 pub use chunk_decode::planned_chunk_mmap_slices;

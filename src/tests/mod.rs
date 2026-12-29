@@ -52,6 +52,7 @@ mod layout_roundtrip;
 mod metadata;
 mod package;
 mod package_verify;
+mod parallel_overlap;
 mod publish;
 mod query;
 mod query_fixtures;
