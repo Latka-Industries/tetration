@@ -72,6 +72,14 @@ pub(crate) fn eq_chunk_allowlist(
     filter: &ValueFilter,
 ) -> Option<BTreeSet<Vec<u64>>> {
     let value = eq_literal(filter)?;
+    // `0.0` also matches `-0.0`, and above 2^53 several integers share one `f64`.
+    let tags = DATASET_DTYPE_TAG_V1;
+    let wide_int =
+        (tags.is_i64(dtype) || tags.is_u64(dtype)) && value.abs() >= 9_007_199_254_740_992.0;
+    let float = tags.is_f16(dtype) || tags.is_f32(dtype) || tags.is_f64(dtype);
+    if wide_int || (float && value == 0.0) {
+        return None;
+    }
     let value_le = exact_eq_value_le(dtype, value)?;
     let postings = index.indexes.iter().find_map(|entry| match entry {
         SecondaryIndexEntry::ValuePostings {

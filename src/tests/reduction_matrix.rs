@@ -31,6 +31,8 @@ use crate::utils::dtype::ElementDtype as D;
 
 #[path = "reduction_matrix_ext.rs"]
 mod ext;
+#[path = "reduction_matrix_filters.rs"]
+mod filters;
 
 const DTYPES: [D; 10] = [
     D::F16,

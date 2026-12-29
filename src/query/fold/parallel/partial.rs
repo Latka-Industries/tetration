@@ -261,7 +261,7 @@ fn parallel_partial_axis_fold(
         _ => parallel_partial_value(&ctx, workers)?,
     };
 
-    shared::require_fold_input(work.saw_any)?;
+    shared::require_fold_input(plan.is_filtered() || work.saw_any)?;
 
     match visit {
         PartialFoldVisit::F32 => Ok(shared::build_fold_plan_outcome(

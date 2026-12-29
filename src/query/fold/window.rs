@@ -281,7 +281,7 @@ fn scan_window_cells(
 ) -> Result<(bool, u64, Vec<u64>), TetError> {
     let shape = &ctx.plan.logical_selection_shape;
     let visit = WindowVisit::from_dtype(ctx.dtype);
-    let mut saw_any = false;
+    let mut saw_any = ctx.plan.is_filtered();
     let mut total_bytes: u64 = 0;
     // Ordered I/O when policy asks (sequential_io or out-of-core linear_scan).
     let chunk_order =

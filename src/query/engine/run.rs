@@ -329,6 +329,7 @@ pub(crate) fn plan_resolved_read(
     let mut doc = doc.clone();
     let dataset_meta = summary.metadata.datasets.get(&doc.dataset);
     resolve_query_document_axes(&mut doc, dataset_meta, rec.shape.len())?;
+    crate::query::resolve_axes::round_equality_literals(&mut doc, rec.dtype);
     resolve_query_document_selection(&mut doc, dataset_meta, &rec.shape)?;
     let read_plan = build_matched_read_plan(&summary, dataset_idx, &doc, None, None)?;
     let planned = PlannedRead {
@@ -371,7 +372,7 @@ fn build_matched_read_plan(
                 .metadata
                 .datasets
                 .get(&doc.dataset)
-                .and_then(|meta| crate::query::resolve_axes::fill_from_attrs(&meta.attrs)),
+                .and_then(|meta| crate::query::resolve_axes::dataset_fill(&meta.attrs, rec.dtype)),
             index,
             dataset_meta: summary.metadata.datasets.get(&doc.dataset),
         },
@@ -523,6 +524,7 @@ fn plan_query_matched_dataset(
         ));
     }
     resolve_query_document_axes(&mut doc, dataset_meta, rec.shape.len())?;
+    crate::query::resolve_axes::round_equality_literals(&mut doc, rec.dtype);
     resolve_query_document_selection(&mut doc, dataset_meta, &rec.shape)?;
     let rows = chunk_index_rows_for_dataset(summary, dataset_idx);
     let mut read_plan =

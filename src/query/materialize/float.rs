@@ -122,7 +122,7 @@ macro_rules! define_float_materialize {
                                 TetError::Validation("total bytes read overflow".into())
                             })?;
                     }
-                    if acc.is_empty() && plan.cell_filter.is_none() {
+                    if acc.is_empty() && !plan.is_filtered() {
                         return Err(TetError::Validation(
                             "operation requires at least one decoded value from the read plan"
                                 .into(),
@@ -150,7 +150,7 @@ macro_rules! define_float_materialize {
                                 TetError::Validation("total bytes read overflow".into())
                             })?;
                     }
-                    if acc.is_empty() && plan.cell_filter.is_none() {
+                    if acc.is_empty() && !plan.is_filtered() {
                         return Err(TetError::Validation(
                             "operation requires at least one decoded value from the read plan"
                                 .into(),

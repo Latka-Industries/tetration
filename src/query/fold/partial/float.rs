@@ -96,7 +96,7 @@ fn fold_read_plan_partial_operation_impl(
     let preview_cap = max_preview.min(n);
     let mut f32_preview = vec![f32::NAN; preview_cap];
     let mut f64_preview = vec![f64::NAN; preview_cap];
-    let mut saw_any = false;
+    let mut saw_any = plan.is_filtered();
     let mut total_bytes_read_from_disk: u64 = 0;
 
     let mut ctx = PartialFoldCtx {

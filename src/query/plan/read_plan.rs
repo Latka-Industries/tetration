@@ -175,6 +175,14 @@ pub(crate) fn build_read_plan(
     let allowlist = intersect_allowlists([eq_allow, sorted_allow, label_allow]);
     let mut chunks = Vec::with_capacity(coords.len());
     let mut total_stored: u64 = 0;
+    let zones_usable = pushdown.filter.is_some_and(|filter| {
+        super::zone_pushdown::zones_agree_on_fill(
+            pushdown.dtype,
+            pushdown.dataset_meta.map(|m| &m.attrs),
+            pushdown.fill,
+            filter,
+        )
+    });
     let mut zone_filter_skipped_chunks = 0usize;
     let mut index_filter_skipped_chunks = 0usize;
     for coord in coords {
@@ -186,6 +194,7 @@ pub(crate) fn build_read_plan(
         })?;
         let zone = zone_for_chunk(pushdown.zones, dataset_idx, ndim, coord);
         if let (Some(filter), Some(zone_stat)) = (pushdown.filter, zone.as_ref())
+            && zones_usable
             && !zone_may_match_filter(pushdown.dtype, zone_stat, filter)
         {
             // Conservative pushdown: drop only when zone stats prove a miss.

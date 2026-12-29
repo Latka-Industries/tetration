@@ -9,7 +9,7 @@
 //!   narrower integers, `as f64` for `i64`/`u64`). Integers above 2^53 therefore compare
 //!   as that promoted value, the same way `sum` / `mean` see them.
 //! * A cell is null when it is NaN or equal to the dataset fill (`_FillValue`,
-//!   `missing_value`, or `fill_value`), using the same bit-equality as `null_count`.
+//!   `missing_value`, or `fill_value`), using the same equality as `null_count`.
 //!   Floats without a fill still treat NaN as null, matching zone maps.
 //! * Null cells fail numeric compares except `ne` (null ≠ a finite literal), matching
 //!   zone-map `ne` pushdown. `is_null` / `is_not_null` use that same null test.
@@ -173,7 +173,10 @@ fn values_equal_fill(value: f64, fill: f64) -> bool {
     if fill.is_nan() {
         value.is_nan()
     } else {
-        value.to_bits() == fill.to_bits()
+        #[allow(clippy::float_cmp)]
+        {
+            value == fill
+        }
     }
 }
 
@@ -181,10 +184,11 @@ fn compare_cell(null: bool, op: ValueCompareOp, value: f64, rhs: f64) -> bool {
     if null {
         return matches!(op, ValueCompareOp::Ne);
     }
+    // Numeric equality, so `-0.0 == 0.0` as in zone maps.
+    #[allow(clippy::float_cmp)]
     match op {
-        // Bit equality matches fill handling and avoids clippy::float_cmp.
-        ValueCompareOp::Eq => value.to_bits() == rhs.to_bits(),
-        ValueCompareOp::Ne => value.to_bits() != rhs.to_bits(),
+        ValueCompareOp::Eq => value == rhs,
+        ValueCompareOp::Ne => value != rhs,
         ValueCompareOp::Lt => value < rhs,
         ValueCompareOp::Le => value <= rhs,
         ValueCompareOp::Gt => value > rhs,

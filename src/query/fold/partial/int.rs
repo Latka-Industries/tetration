@@ -73,7 +73,7 @@ pub(crate) fn fold_read_plan_partial_operation_int(
         }
     };
     let layout = partial_geometry::partial_axis_layout(plan, axis_labels)?;
-    let mut saw_any = false;
+    let mut saw_any = plan.is_filtered();
     let mut total_bytes_read_from_disk: u64 = 0;
     let operation = run_partial_promoted(PromotedPartialRunCtx {
         mmap,

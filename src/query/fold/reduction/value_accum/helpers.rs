@@ -5,7 +5,10 @@ impl ValueAccum {
         if fill.is_nan() {
             v.is_nan()
         } else {
-            v.to_bits() == fill.to_bits()
+            #[allow(clippy::float_cmp)]
+            {
+                v == fill
+            }
         }
     }
 

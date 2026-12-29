@@ -135,6 +135,13 @@ pub struct ReadPlan {
     pub(crate) dataset_fill: Option<f64>,
 }
 
+impl ReadPlan {
+    /// True when a `filter` or `label_filter` may reject cells or skip whole chunks.
+    pub(crate) fn is_filtered(&self) -> bool {
+        self.cell_filter.is_some() || self.label_eq.is_some()
+    }
+}
+
 /// Per-axis footer label equality predicate attached to a [`ReadPlan`].
 #[derive(Debug, Clone)]
 pub(crate) struct LabelEqPred {

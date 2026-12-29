@@ -403,7 +403,7 @@ pub(crate) fn scan_window_cells_parallel(
         }
     };
 
-    shared::require_fold_input(saw_any)?;
+    shared::require_fold_input(plan.is_filtered() || saw_any)?;
     Ok(WindowParallelScan {
         value_cells,
         arg_cells,

@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use crate::catalog::DatasetMetadataV1;
-use crate::query::types::{Operation, QueryDocument, TetError};
+use crate::query::types::{Operation, QueryDocument, TetError, ValueCompareOp, ValuePredicate};
+use crate::utils::dtype::ElementDtype;
 
 /// True when `label` is a non-negative decimal axis index (`"0"`, `"12"`, …).
 #[must_use]
@@ -196,6 +197,47 @@ pub(crate) fn fill_from_attrs(attrs: &BTreeMap<String, String>) -> Option<f64> {
         }
     }
     None
+}
+
+/// Round a literal to the precision of the stored `f32` / `f16` cells, so that `0.1`
+/// equals the stored `0.1`. Literals outside the type's range are left unchanged.
+fn round_to_dtype(v: f64, dtype: ElementDtype) -> f64 {
+    #[allow(clippy::cast_possible_truncation)]
+    let narrow = v as f32;
+    let rounded = match dtype {
+        ElementDtype::F32 => f64::from(narrow),
+        ElementDtype::F16 => f64::from(half::f16::from_f32(narrow)),
+        _ => return v,
+    };
+    if rounded.is_finite() { rounded } else { v }
+}
+
+/// Dataset fill rounded to the stored dtype.
+pub(crate) fn dataset_fill(attrs: &BTreeMap<String, String>, dtype: u32) -> Option<f64> {
+    let fill = fill_from_attrs(attrs)?;
+    Some(ElementDtype::from_wire(dtype).map_or(fill, |dt| round_to_dtype(fill, dt)))
+}
+
+/// Match equality literals (`null_count` fill, `eq`, `ne`) at the stored precision.
+pub(crate) fn round_equality_literals(doc: &mut QueryDocument, dtype: u32) {
+    let Ok(dt) = ElementDtype::from_wire(dtype) else {
+        return;
+    };
+    if let Some(Operation::NullCount {
+        fill: Some(fill), ..
+    }) = doc.operation.as_mut()
+    {
+        *fill = round_to_dtype(*fill, dt);
+    }
+    for pred in doc.filter.iter_mut().flat_map(|f| &mut f.predicates) {
+        if let ValuePredicate::Compare {
+            op: ValueCompareOp::Eq | ValueCompareOp::Ne,
+            value,
+        } = pred
+        {
+            *value = round_to_dtype(*value, dt);
+        }
+    }
 }
 
 fn parse_fill_attr(raw: &str) -> Result<f64, TetError> {
