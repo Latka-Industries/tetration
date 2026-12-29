@@ -1,0 +1,1 @@
+{"dataset":"temperature","pipeline":[{"transform":{"method":"zscore"}},{"write":"switch"}]}

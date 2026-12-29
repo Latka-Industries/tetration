@@ -207,3 +207,40 @@ fn spill_with_a_reduction_is_rejected() {
     }
     round_trip(r#"{"dataset":"a","pipeline":[{"select":[{}]},{"spill":"x.bin"}]}"#);
 }
+
+/// Round-trip every accepted query file in `dir`; returns (accepted, rejected).
+fn round_trip_dir(dir: &str) -> (usize, usize) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
+    let (mut accepted, mut rejected) = (0, 0);
+    for entry in std::fs::read_dir(&root).unwrap_or_else(|e| panic!("{dir}: {e}")) {
+        let path = entry.unwrap().path();
+        let parse = match path.extension().and_then(|e| e.to_str()) {
+            Some("json") => parse_query_json,
+            Some("toml") => crate::query::parse_query_toml,
+            _ => continue,
+        };
+        let text = std::fs::read_to_string(&path).unwrap();
+        match parse(&text) {
+            Ok(doc) => {
+                assert_round_trip(&doc, &path.display().to_string());
+                accepted += 1;
+            }
+            Err(_) => rejected += 1,
+        }
+    }
+    (accepted, rejected)
+}
+
+#[test]
+fn fixtures_and_fuzz_corpus_round_trip() {
+    for dir in ["fixtures/queries", "conformance/accept/queries"] {
+        let (accepted, rejected) = round_trip_dir(dir);
+        assert!(
+            accepted > 0 && rejected == 0,
+            "{dir}: {accepted} / {rejected}"
+        );
+    }
+    round_trip_dir("conformance/reject/queries");
+    let (accepted, _) = round_trip_dir("fuzz/corpus/parse_query_json");
+    assert!(accepted > 0);
+}

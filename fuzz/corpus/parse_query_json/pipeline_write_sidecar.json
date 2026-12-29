@@ -1,0 +1,1 @@
+{"dataset":"a","pipeline":[{"select":[{"start":0,"stop":2}]},{"filter":{"ge":0}},{"transform":{"method":"minmax","axis":"time"}},{"write":{"target":"sidecar","path":"out.tet","timestamp":false}}]}
