@@ -703,6 +703,17 @@ Auto filename when `path` is omitted: `{stem}.{method}[.{UTC timestamp}].tet` (`
 
 Supported dtypes: wire tags in [`DATASET_DTYPE_TAG_V1`](../src/catalog/mod.rs) — see table above and [`layout_v1.md`](layout_v1.md). Tier-A/B aggregates promote integers to **`f64`** in `operation_*`. The preview cap does **not** truncate `operation_*` aggregates.
 
+### Window edges
+
+| `mode` | `align` | Placement |
+| ------ | ------- | --------- |
+| `bins` | `start` | Bins start at 0. A short last bin is padded on the right. |
+| `bins` | `end` | The last bin ends with the axis. A short first bin is padded on the left. |
+| `rolling` | `start` | Without padding, only full windows. With padding, the first window overhangs the left edge and holds one real cell, and the last is the final full window. |
+| `rolling` | `end` | Requires padding. The first window starts at 0 and windows may overhang the right edge, the last holding one real cell. |
+
+`arg_min` and `arg_max` return a position inside the window. Padded windows count pad slots, so with one left pad slot the first real cell is at index 1. An unpadded short bin counts from its first real cell. Ties go to the lowest index.
+
 ## Operations roadmap (planned)
 
 Long-term product directions (cloud I/O, indexing, distributed execution, scientific semantics) live in [`roadmap.md`](roadmap.md). This section covers **query operations and tiers** only.

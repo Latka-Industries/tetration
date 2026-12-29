@@ -79,5 +79,6 @@ mod utils;
 mod variance_simd;
 mod verify;
 mod verify_fixtures;
+mod window_alignment;
 mod write_invariants;
 mod zone;

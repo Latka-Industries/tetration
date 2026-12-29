@@ -14,6 +14,8 @@ Chunk-local and merged **scalar reductions** (mean, sum, min, max, variance, nan
 | `reduction/`          | `ReductionKind`, Welford variance, scalar accumulators    |
 | `shared.rs`           | `FoldPlanOutcome` and shared helpers                      |
 | `variance_simd/`      | SIMD fast paths for float/integer variance                |
+| `window.rs`           | Windowed folds; injects pad slots after the scan          |
+| `window_geometry.rs`  | Window spans, pad sides, and in-window arg indices        |
 
 ## `reduction/` detail
 
