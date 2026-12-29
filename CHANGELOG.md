@@ -29,6 +29,7 @@
 - Out-of-core `count` on `u8`, `u16`, and `i16` no longer undercounts or panics, and out-of-core previews follow row-major order for tiled chunks.
 - `i32` sums on ARM64 keep full precision above 2^24, and `u64` sums on x86-64 handle values above `i64::MAX`.
 - Parallel reads, fold previews, and transforms now reject read plans with overlapping chunks before writing, and no longer create overlapping mutable references to their output (THI-917).
+- Parallel per-axis reductions keep accumulators only for the output cells each active chunk touches. They used to hold a full copy of the output for every chunk, which could exhaust memory (THI-914).
 - `any_nan` / `any_inf` report the full `operation_element_count`, and `var` / `std` / `nan_std` of a single NaN or infinite value return NaN on every path.
 - Multiprocess distributed folds no longer fail when a worker's partial result holds NaN or infinity.
 - Reductions accept input byte slices at any alignment.

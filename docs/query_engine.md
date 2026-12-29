@@ -377,6 +377,8 @@ flowchart TD
 
 **Behavior:** tier-A/B ops route through [`scalar_fold`](../src/query/dispatch.rs) when `memory_strategy` is **`streaming_fold`**. When [`use_parallel_fold`](../src/query/fold/parallel/mod.rs) is true, fold uses Rayon over disjoint chunks (partial [`ValueAccum`](../src/query/fold/reduction/value_accum.rs) + `merge_from`). When **`fold_linear_scan`** is true, fold uses [`fold_read_plan_scalar_linear`](../src/query/fold/linear_scan.rs) instead — single-threaded byte stream, no per-chunk mmap fan-out.
 
+Parallel per-axis folds process chunks in small batches sized to the worker count. Each chunk keeps accumulators only for the output cells it touches, and batches merge into a single output array in plan order. Under label `group_by` a chunk keeps a full accumulator array, and fewer chunks run at once so this extra state stays near 64 MiB.
+
 So a full-file scalar op still **reads every payload byte once** and **touches every element** for the accumulator. Wall time is dominated by **page-cache / disk bandwidth** and CPU over the selection when out-of-core, or **memory bandwidth + cores** when in-core.
 
 **SIMD bulk fold (tier-A/B slabs):** [`variance_simd`](../src/query/fold/variance_simd/mod.rs) — NEON on aarch64, SSE2 on x86_64, scalar fallback (`float` + `integer` modules):

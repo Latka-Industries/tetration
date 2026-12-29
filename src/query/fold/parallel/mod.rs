@@ -11,6 +11,8 @@ mod scalar;
 mod window;
 mod workers;
 
+#[cfg(test)]
+pub(crate) use partial::partial_state_cells;
 pub(crate) use partial::{
     fold_read_plan_partial_operation_f64_parallel, fold_read_plan_partial_operation_parallel,
 };
