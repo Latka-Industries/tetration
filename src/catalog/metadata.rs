@@ -96,12 +96,17 @@ impl DatasetMetadataV1 {
     /// then by a unique length match (HDF5 CF import keys coords by axis name without
     /// `dim_names`). The length match never borrows coords that belong to another axis.
     pub(crate) fn coord_axis(&self, d: usize, extent: u64) -> Option<&CoordAxisV1> {
+        self.coord_entry(d, extent).map(|(_, c)| c)
+    }
+
+    /// [`Self::coord_axis`] together with the `coords` key it was found under.
+    pub(crate) fn coord_entry(&self, d: usize, extent: u64) -> Option<(&String, &CoordAxisV1)> {
         let coords = self.coords.as_ref()?;
         let names = self.dim_names.as_deref().unwrap_or_default();
-        if let Some(c) = names.get(d).and_then(|name| coords.get(name)) {
+        if let Some(c) = names.get(d).and_then(|name| coords.get_key_value(name)) {
             return Some(c);
         }
-        if let Some(c) = coords.get(d.to_string().as_str()) {
+        if let Some(c) = coords.get_key_value(d.to_string().as_str()) {
             return Some(c);
         }
         let extent = usize::try_from(extent).ok()?;
@@ -111,7 +116,7 @@ impl DatasetMetadataV1 {
             return None;
         }
         let claimed = names.contains(key) || (0..super::MAX_NDIM).any(|i| *key == i.to_string());
-        (!claimed).then_some(first)
+        (!claimed).then_some((key, first))
     }
 
     /// True when there is nothing to persist for this dataset (convert or session import).

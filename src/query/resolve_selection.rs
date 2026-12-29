@@ -7,7 +7,7 @@ use crate::query::types::{AxisSlice, QueryDocument, TetError};
 ///
 /// # Errors
 ///
-/// [`TetError::Validation`] when labels are unknown, coords are missing, or bounds conflict.
+/// [`TetError::Validation`] when labels are unknown, coords are missing or the wrong length, or bounds conflict.
 pub(crate) fn resolve_query_document_selection(
     doc: &mut QueryDocument,
     dataset_meta: Option<&DatasetMetadataV1>,
@@ -66,6 +66,12 @@ fn resolve_axis_slice_labels(
             "selection[{axis}] coordinate labels require `coords` for this axis in footer metadata"
         ))
     })?;
+    if coord.labels.len() as u64 != extent {
+        return Err(TetError::Validation(format!(
+            "coordinate labels on axis {axis} have length {}, expected {extent}",
+            coord.labels.len()
+        )));
+    }
     if let Some(label) = sl.start_label.take() {
         let idx = label_to_index(coord, &label)?;
         sl.start = Some(idx);

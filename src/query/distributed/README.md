@@ -23,6 +23,9 @@ shards. Not a cluster scheduler.
 | `refuse_distributed_spill` | Spill/sidecar/switch write targets → clear error |
 
 Sharded folds are scalar only; per-axis, `group_by`, and `window` reductions are refused.
+`execute_sharded_tier_c_multiprocess` applies `group_by` from the document, including
+label groups. `execute_sharded_tier_c_local` takes no document, so its `op` must carry
+the reduction axes.
 Workers rebuild `filter` / `label_filter` from the job document. NaN and infinity travel
 as the JSON strings `"NaN"`, `"inf"`, and `"-inf"`.
 

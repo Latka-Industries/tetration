@@ -591,7 +591,8 @@ impl TetWriterSession {
     ///
     /// In-memory datasets are sliced automatically; `fill` is invoked only for
     /// [`TetDatasetStreamSpec`] entries. When every dataset is in-memory, behaves like
-    /// [`Self::commit`] and ignores `fill`.
+    /// [`Self::commit`] and ignores `fill`. Embedded zone maps count each dataset's fill
+    /// attribute (`_FillValue`, `missing_value`, `fill_value`) as null.
     ///
     /// # Errors
     ///
@@ -625,14 +626,28 @@ impl TetWriterSession {
         };
 
         let write_acc = match self.mode {
-            SessionMode::Create => Some(write_multi_raw_array_streaming(
-                &self.path,
-                &commit_array_metas(&prepared, file_execution, false),
-                parallel_jobs,
-                fill_tile,
-                None,
-                None,
-            )?),
+            SessionMode::Create => {
+                // Write-time zones are embedded as-is, so they must use the same fill
+                // values that queries later read from the footer.
+                let fills: Vec<Option<Vec<u8>>> = prepared
+                    .iter()
+                    .map(|d| {
+                        let attrs = footer_metadata
+                            .as_ref()
+                            .and_then(|m| m.datasets.get(&d.name))
+                            .map(|m| &m.attrs);
+                        super::zone::fill_le_bytes(d.dtype, attrs)
+                    })
+                    .collect();
+                Some(write_multi_raw_array_streaming(
+                    &self.path,
+                    &commit_array_metas(&prepared, file_execution, false),
+                    parallel_jobs,
+                    fill_tile,
+                    None,
+                    Some(fills.as_slice()),
+                )?)
+            }
             SessionMode::Append { .. } => {
                 append_multi_mixed(&self.path, &memory_specs, &stream_metas, fill_tile)?;
                 None

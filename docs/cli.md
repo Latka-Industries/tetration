@@ -164,7 +164,7 @@ Convert **auto-embeds** zone maps + optional secondary indexes into the output `
 
 ## `tet index`
 
-(Re)build or drop embedded ZONE/INDEX spills on a sealed standalone `.tet`. Convert and writer commit already embed; use this for older bare files or a no-pushdown baseline.
+(Re)build or drop embedded ZONE/INDEX spills on a sealed standalone `.tet`. Convert and writer commit already embed; use this for older bare files or a no-pushdown baseline. Also run it on files with a fill value that `TetWriterSession::commit_with_fill` created in 0.8.3 or earlier ([why](embedded_indexes.md#rebuilding-zones-from-older-streaming-writes)).
 
 | Flag / arg | Effect |
 | ---------- | ------ |

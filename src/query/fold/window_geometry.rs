@@ -201,30 +201,20 @@ pub(crate) fn window_start(layout: &WindowAxisLayout, w: usize) -> i64 {
     }
 }
 
+/// Start of bin `w` as a full `size` span. Under [`WindowAlign::End`] the last bin ends
+/// at `extent`, so a short first bin starts before 0.
 fn bins_window_start(layout: &WindowAxisLayout, w: usize) -> i64 {
-    let w = u64::try_from(w).unwrap_or(0);
-    match layout.align {
-        WindowAlign::Start => i64::try_from(w.saturating_mul(layout.size)).unwrap_or(0),
-        WindowAlign::End => {
-            // Short remainder at the start: last window ends at `extent`.
-            let rem = bins_end_remainder(layout.extent, layout.size);
-            // Window 0 starts at 0 with length `rem` (or `size` when rem==0).
-            // Subsequent windows are full `size` chunks.
-            if w == 0 {
-                0
-            } else {
-                let start = rem + (w - 1) * layout.size;
-                i64::try_from(start).unwrap_or(0)
-            }
-        }
-    }
+    let w = i64::try_from(w).unwrap_or(0);
+    let size = i64::try_from(layout.size).unwrap_or(0);
+    w * size - i64::try_from(bins_left_overhang(layout)).unwrap_or(0)
 }
 
-/// Short first-bin length under [`WindowAlign::End`] (`0` when extent divides evenly).
-#[must_use]
-fn bins_end_remainder(extent: u64, size: u64) -> u64 {
-    let rem = extent % size;
-    if rem == 0 { 0 } else { rem }
+/// Slots of the first bin that fall before axis coordinate 0.
+fn bins_left_overhang(layout: &WindowAxisLayout) -> u64 {
+    match layout.align {
+        WindowAlign::Start => 0,
+        WindowAlign::End => (layout.size - layout.extent % layout.size) % layout.size,
+    }
 }
 
 /// In-bounds axis length for window `w` (before pad).
@@ -248,6 +238,17 @@ pub(crate) fn window_pad_axis_slots(layout: &WindowAxisLayout, w: usize) -> u64 
         return 0;
     }
     layout.size.saturating_sub(window_real_axis_len(layout, w))
+}
+
+/// First pad slot inside window `w`: before the real cells when the window starts
+/// ahead of the axis, after them otherwise. Windows overhang one side at most.
+#[must_use]
+pub(crate) fn window_first_pad_slot(layout: &WindowAxisLayout, w: usize) -> u64 {
+    if window_start(layout, w) < 0 {
+        0
+    } else {
+        window_real_axis_len(layout, w)
+    }
 }
 
 /// Output cell index for one bins/rolling window id and input coordinates.
@@ -336,19 +337,7 @@ pub(crate) fn windows_covering(
 }
 
 fn bins_window_for_coord(layout: &WindowAxisLayout, c: u64) -> Result<usize, TetError> {
-    let w = match layout.align {
-        WindowAlign::Start => c / layout.size,
-        WindowAlign::End => {
-            let rem = bins_end_remainder(layout.extent, layout.size);
-            if rem == 0 {
-                c / layout.size
-            } else if c < rem {
-                0
-            } else {
-                1 + (c - rem) / layout.size
-            }
-        }
-    };
+    let w = (c + bins_left_overhang(layout)) / layout.size;
     let w = usize::try_from(w).map_err(|_| TetError::Validation("window index overflow".into()))?;
     if w >= layout.window_count {
         return Err(TetError::Validation(format!(
@@ -360,12 +349,16 @@ fn bins_window_for_coord(layout: &WindowAxisLayout, c: u64) -> Result<usize, Tet
 }
 
 /// Fiber index within a window for argmin/argmax (0..size-1, including pad slots).
+/// Without padding, a short first bin counts from its first real cell.
 pub(crate) fn window_fiber_index(
     axis_c: u64,
     window_idx: usize,
     layout: &WindowAxisLayout,
 ) -> Result<u64, TetError> {
-    let start = window_start(layout, window_idx);
+    let mut start = window_start(layout, window_idx);
+    if layout.pad == WindowPad::None {
+        start = start.max(0);
+    }
     let c_i =
         i64::try_from(axis_c).map_err(|_| TetError::Validation("axis coord overflow".into()))?;
     let fiber = c_i - start;
@@ -406,8 +399,9 @@ mod tests {
     #[test]
     fn bins_end_remainder_and_covering_agree() {
         let layout = layout_bins(5, 2, WindowAlign::End);
-        assert_eq!(bins_end_remainder(5, 2), 1);
-        assert_eq!(window_start(&layout, 0), 0);
+        assert_eq!(bins_left_overhang(&layout), 1);
+        assert_eq!(window_start(&layout, 0), -1);
+        assert_eq!(window_real_axis_len(&layout, 0), 1);
         assert_eq!(window_start(&layout, 1), 1);
         assert_eq!(window_start(&layout, 2), 3);
         // Short first bin: only coord 0 maps to window 0; then pairs [1,2] and [3,4].

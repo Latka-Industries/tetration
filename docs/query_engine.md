@@ -289,7 +289,7 @@ For [**tet-py**](https://github.com/Latka-Industries/tet-py) and other hosts tha
 
 **Budget preflight:** [`materialize_query_selection`](../src/query/embed_materialize.rs) resolves [`ExecutionBudget`](../src/query/engine/budget.rs) the same way as transform `write: ram` / CLI (query `execution.memory_budget_*` → TIDX header → percent of host RAM). If the logical selection exceeds the budget it returns [`TetError::Validation`](../src/query/types/error.rs) **before** decode (tet-py `read_numpy` inherits this). Use [`estimate_query_selection_bytes`](../src/query/embed_materialize.rs) when you only need the size.
 
-**Transform sidecar** (`write.target: sidecar`) is **not** exposed through `materialize_query_transform_ram` — use `execute_query_json` / `tet query -x` so the engine can draft a `.tet` in platform cache and publish beside the source. Requires a source `.tet` path (`-t` / `tet_path`) and an allowlisted destination (default: beside the source file). Sidecar pass-2 materializes the full transformed selection in RAM, then persists the draft through [`TetWriterSession`](../src/catalog/session.rs) (same writer stack as embedder create/commit) before [`publish_output_file`](../src/query/engine/spill_policy.rs) (no streaming sidecar yet). Routing/lineage live in [`transform/sidecar.rs`](../src/query/transform/sidecar.rs); the writer owns on-disk layout + footer.
+**Transform sidecar** (`write.target: sidecar`) is **not** exposed through `materialize_query_transform_ram` — use `execute_query_json` / `tet query -x` so the engine can draft a `.tet` in platform cache and publish beside the source. Requires a source `.tet` path (`-t` / `tet_path`) and an allowlisted destination (default: beside the source file). Sidecar pass-2 materializes the full transformed selection in RAM, then persists the draft through [`TetWriterSession`](../src/catalog/session.rs) (same writer stack as embedder create/commit) before [`publish_output_file`](../src/query/engine/spill_policy.rs) (no streaming sidecar yet). Routing/lineage live in [`transform/sidecar.rs`](../src/query/transform/sidecar.rs); the writer owns on-disk layout + footer. Coordinate labels in the sidecar follow the selection, including steps. When the selection is a subset, labels that cannot be matched to a source axis are left out, and labels found only by length move to an explicit axis key if keeping their name would make the match ambiguous.
 
 Tests: [`src/tests/embed_materialize.rs`](../src/tests/embed_materialize.rs).
 
@@ -521,6 +521,7 @@ Each **query document** names **one dataset** in the `.tet` file (`"dataset": "t
 
 - **One value per position** along an axis — e.g. every row’s timestamp, every column’s variable name, every station id.
 - **Query use (shipped):** `selection[].start_label` / `stop_label` resolve to axis indices at plan time when footer `coords` exist (axis key = `dim_names[d]` or `"d"`). Cell-value **`filter`** is a separate top-level key. **`group_by`** array form (0.4.2) partitions by dimension name / axis index. **`group_by` labels form** (0.6.2) `{ "by": "labels", "axes": [...] }` collapses repeated coordinate-label values.
+- **Lookup:** `selection`, `label_filter`, label `group_by`, and `align` all find an axis's labels by `dim_names[d]`, then `"d"`, then a single unclaimed entry of the same length. `selection`, `label_filter`, and label `group_by` reject a label list whose length differs from the axis extent.
 - **Size:** O(`shape[d]`) — may be stored inline, as attrs, or as a separate 1D array/dataset in the file.
 
 ### What labels do _not_ imply
@@ -719,6 +720,17 @@ Auto filename when `path` is omitted: `{stem}.{method}[.{UTC timestamp}].tet` (`
 - **Transform** — **`transform_ram`** when logical size ≤ budget; **`transform_spill`** when over budget or `write.target = spill`; **`transform_sidecar`** when `write.target = sidecar` (draft in cache → publish `.tet` beside source). Pass-1 fold stats in `operation_*`; pass-2 output in RAM, spill path, or sidecar file (`f32`/`f64` only).
 
 Supported dtypes: wire tags in [`DATASET_DTYPE_TAG_V1`](../src/catalog/mod.rs) — see table above and [`layout_v1.md`](layout_v1.md). Tier-A/B aggregates promote integers to **`f64`** in `operation_*`. The preview cap does **not** truncate `operation_*` aggregates.
+
+### Window edges
+
+| `mode` | `align` | Placement |
+| ------ | ------- | --------- |
+| `bins` | `start` | Bins start at 0. A short last bin is padded on the right. |
+| `bins` | `end` | The last bin ends with the axis. A short first bin is padded on the left. |
+| `rolling` | `start` | Without padding, only full windows. With padding, the first window overhangs the left edge and holds one real cell; windows advance by `step` while their end stays on the axis. |
+| `rolling` | `end` | Requires padding. The first window starts at 0; windows advance by `step` while their start stays on the axis, and may overhang the right edge. |
+
+`arg_min` and `arg_max` return a position inside the window. Padded windows count pad slots, so with one left pad slot the first real cell is at index 1. An unpadded short bin counts from its first real cell. Ties go to the lowest index.
 
 ## Operations roadmap (planned)
 

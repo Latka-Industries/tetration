@@ -339,9 +339,9 @@ fn inject_pad_slots(
     for oi in 0..cell_count {
         let w = out_window_index(oi, layout)?;
         let axis_pad = window_geometry::window_pad_axis_slots(layout, w);
-        let real_len = window_geometry::window_real_axis_len(layout, w);
+        let first_slot = window_geometry::window_first_pad_slot(layout, w);
         for k in 0..axis_pad {
-            let fiber = real_len.saturating_add(k);
+            let fiber = first_slot.saturating_add(k);
             for _ in 0..layout.other_reduce_product {
                 push(oi, fiber, pad)?;
             }
