@@ -663,6 +663,22 @@ pub fn execute_sharded_tier_c_multiprocess(
         ));
     }
     let plan = opts.plan;
+    let mut resolved = op.clone();
+    if op
+        .axes()
+        .iter()
+        .any(|a| !crate::query::resolve_axes::is_decimal_axis_label(a))
+    {
+        let mut doc = opts.doc.clone();
+        doc.operation = Some(resolved);
+        let mmap = mmap_file_read(opts.tet_path)
+            .map_err(|e| TetError::Validation(format!("mmap {}: {e}", opts.tet_path.display())))?;
+        let (_, doc) = plan_resolved_read(&doc, &mmap)?;
+        resolved = doc
+            .operation
+            .ok_or_else(|| TetError::Validation("internal: resolved operation missing".into()))?;
+    }
+    let op = &resolved;
     let (values, bytes_read) = execute_sharded_materialize_multiprocess(opts)?;
     let materialized = MaterializedLogical::F32 {
         backing: LogicalF32Backing::InMemory(values),

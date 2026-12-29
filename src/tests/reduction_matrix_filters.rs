@@ -297,3 +297,188 @@ fn label_groups_match_reference() {
         }
     }
 }
+
+#[test]
+fn empty_filtered_statistics_are_nan() {
+    // Rows hold [1, 3], [5, 7], [9, 11], [13, 15].
+    let vals: Vec<f64> = (0..8).map(|i| f64::from(i) * 2.0 + 1.0).collect();
+    let doc = |q: &str| parse_query_json(&format!(r#"{{"dataset":"a"{q}}}"#)).unwrap();
+    for dt in DTYPES {
+        let p = Pkg::new(dt, &[4, 2], &[1, 2], &vals, None);
+        for (op, row3) in [
+            ("mean", 14.0),
+            ("min", 13.0),
+            ("max", 15.0),
+            ("var", 1.0),
+            ("std", 1.0),
+        ] {
+            let pick = |ex: crate::query::QueryExecutionPreview| match op {
+                "mean" => ex
+                    .operation_mean
+                    .map(|v| vec![v])
+                    .or(ex.operation_reduced_mean),
+                "min" => ex
+                    .operation_min
+                    .map(|v| vec![v])
+                    .or(ex.operation_reduced_min),
+                "max" => ex
+                    .operation_max
+                    .map(|v| vec![v])
+                    .or(ex.operation_reduced_max),
+                "var" => ex
+                    .operation_var
+                    .map(|v| vec![v])
+                    .or(ex.operation_reduced_var),
+                _ => ex
+                    .operation_std
+                    .map(|v| vec![v])
+                    .or(ex.operation_reduced_std),
+            };
+            let none = r#","filter":{"ge":100}"#;
+            let last = r#","filter":{"ge":12}"#;
+            let rows = [f64::NAN, f64::NAN, f64::NAN, row3];
+            for parallel in [false, true] {
+                let mut cases = vec![(format!(r#"{none},"{op}":[]"#), vec![f64::NAN])];
+                if dt != D::F16 {
+                    cases.push((format!(r#"{last},"{op}":[1]"#), rows.to_vec()));
+                    cases.push((
+                        format!(
+                            r#"{last},"window":{{"axis":0,"size":1,"mode":"bins"}},"{op}":[0,1]"#
+                        ),
+                        rows.to_vec(),
+                    ));
+                }
+                for (q, want) in cases {
+                    let q = format!(r#"{q},"execution":{{"fold_parallel":{parallel}}}"#);
+                    let got = pick(p.run(&q, 0).execution.unwrap()).unwrap();
+                    assert!(same(&got, &want, 1e-9), "{} {q}: {got:?}", dt.wire_label());
+                }
+            }
+            if matches!(dt, D::F32 | D::F64) {
+                use crate::query::distributed::{
+                    ShardPartition, execute_sharded_scalar_fold_local,
+                };
+                let d = doc(&format!(r#"{none},"{op}":[]"#));
+                let plan = crate::query::plan_read_for_document(&d, &p.bytes)
+                    .unwrap()
+                    .read_plan;
+                let ex = execute_sharded_scalar_fold_local(
+                    &p.bytes,
+                    &plan,
+                    d.operation.as_ref().unwrap(),
+                    dt,
+                    2,
+                    ShardPartition::Interleaved,
+                    None,
+                )
+                .unwrap();
+                assert!(pick(ex).unwrap()[0].is_nan(), "{op}");
+            }
+        }
+        let ex = p
+            .run(r#","filter":{"ge":100},"sum":[]"#, 0)
+            .execution
+            .unwrap();
+        assert_eq!(ex.operation_sum, Some(0.0));
+    }
+}
+
+/// A 2×2 `f32` dataset with dims `t`, `x` and labels only under `key`.
+fn labeled(dims: bool, key: &str) -> Pkg {
+    let data = [1.0, 3.0, 10.0, 30.0]
+        .iter()
+        .flat_map(|&v| encode(D::F32, v))
+        .collect();
+    let mut w = TetDatasetWrite::row_major("a", D::F32.wire_tag(), &[2, 2], &[1, 1], data).unwrap();
+    if dims {
+        w.dim_names = Some(vec!["t".into(), "x".into()]);
+    }
+    let labels = vec!["100".to_owned(), "200".to_owned()];
+    w.coords = Some(BTreeMap::from([(key.to_owned(), CoordAxisV1 { labels })]));
+    Pkg::publish(w)
+}
+
+fn try_run(p: &Pkg, extra: &str) -> Result<QueryResponse, crate::query::TetError> {
+    let doc = parse_query_json(&format!(r#"{{"dataset":"a"{extra}}}"#)).unwrap();
+    plan_query_with_tet_mmap(&doc, p.path.to_str(), &p.bytes, Some(0))
+}
+
+#[test]
+fn labeled_selection_with_wrong_rank_is_an_error() {
+    let p = labeled(true, "t");
+    let lab = r#"{"start_label":"200"}"#;
+    for sel in [format!("{{}},{{}},{lab}"), lab.to_owned()] {
+        let err = try_run(&p, &format!(r#","selection":[{sel}]"#)).unwrap_err();
+        assert!(err.to_string().contains("exactly 2 axes"), "{err}");
+    }
+}
+
+#[test]
+fn axes_do_not_borrow_another_axis_labels() {
+    let queries = |axis: usize| {
+        let lab = r#"{"start_label":"200"}"#;
+        let sel = if axis == 0 {
+            format!("{lab},{{}}")
+        } else {
+            format!("{{}},{lab}")
+        };
+        [
+            format!(r#","selection":[{sel}],"sum":[]"#),
+            format!(r#","label_filter":{{"axis":{axis},"eq":"200"}},"sum":[]"#),
+            format!(r#","group_by":{{"by":"labels","axes":["{axis}"]}},"sum":[]"#),
+        ]
+    };
+    for (dims, key) in [(true, "t"), (false, "0")] {
+        let p = labeled(dims, key);
+        for q in queries(0) {
+            try_run(&p, &q).unwrap();
+        }
+        for q in queries(1) {
+            assert!(try_run(&p, &q).is_err(), "{key} {q}");
+        }
+        // A plain slice on the unlabeled axis still reads every matching cell.
+        let ex = p
+            .run(r#","selection":[{},{"start":1,"stop":2}],"sum":[]"#, 0)
+            .execution
+            .unwrap();
+        assert_eq!(ex.operation_sum, Some(33.0));
+    }
+    // Unclaimed coords still match by length, as HDF5 CF imports need.
+    for dims in [false, true] {
+        let p = labeled(dims, "time");
+        for q in queries(1) {
+            try_run(&p, &q).unwrap();
+        }
+    }
+}
+
+#[test]
+fn embedded_and_sharded_paths_resolve_axis_names() {
+    use crate::query::distributed::{MultiprocessDenseOpts, ShardPartition};
+    let p = labeled(true, "t");
+    let doc = |q: &str| parse_query_json(&format!(r#"{{"dataset":"a"{q}}}"#)).unwrap();
+    let d = doc(r#","transform":{"method":"center","axis":"x"},"write":"ram""#);
+    let out = crate::query::materialize_query_transform_ram(&d, &p.bytes, &p.path, None).unwrap();
+    let crate::query::DenseBuffer::F32(v) = out.buffer else {
+        panic!("expected f32");
+    };
+    assert_eq!(v, [-1.0, 1.0, -10.0, 10.0]);
+
+    // Resolution happens before any worker starts, so an unknown name proves it ran.
+    let d = doc(r#","median":["nope"]"#);
+    let plan = p.run("", 1).read_plan.unwrap();
+    let err = crate::query::distributed::execute_sharded_tier_c_multiprocess(
+        MultiprocessDenseOpts {
+            tet_path: &p.path,
+            plan: &plan,
+            doc: &d,
+            n_shards: 2,
+            partition: ShardPartition::Interleaved,
+            write: None,
+            worker_bin: &p.path,
+        },
+        d.operation.as_ref().unwrap(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("unknown dimension name"), "{err}");
+}

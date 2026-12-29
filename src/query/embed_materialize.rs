@@ -7,7 +7,7 @@ use crate::query::engine::{
     ExecutionBudget, PlannedRead, SpillPathAllowlist, materialize_read_plan_f32_le,
     materialize_read_plan_f64_le, materialize_read_plan_i16_le, materialize_read_plan_i32_le,
     materialize_read_plan_i64_le, materialize_read_plan_u8_le, materialize_read_plan_u16_le,
-    plan_read_for_document,
+    plan_read_for_document, plan_resolved_read,
 };
 use crate::query::fold::fold_policy::FoldIoPolicy;
 use crate::query::materialize::int::{materialize_read_plan_u32_le, materialize_read_plan_u64_le};
@@ -114,7 +114,7 @@ pub fn materialize_query_transform_ram(
     tet_path: &Path,
     spill_allowlist: Option<&SpillPathAllowlist>,
 ) -> Result<DenseMaterializeOutcome, TetError> {
-    let Some(op @ Operation::Transform { .. }) = doc.operation.as_ref() else {
+    let Some(Operation::Transform { .. }) = doc.operation.as_ref() else {
         return Err(TetError::Validation(
             "transform materialize requires transform operation".into(),
         ));
@@ -127,7 +127,10 @@ pub fn materialize_query_transform_ram(
             "materialize_query_transform_ram requires `write`: `ram`".into(),
         ));
     }
-    let planned = plan_read_for_document(doc, mmap)?;
+    let (planned, resolved) = plan_resolved_read(doc, mmap)?;
+    let op = resolved.operation.as_ref().ok_or_else(|| {
+        TetError::Validation("transform materialize requires transform operation".into())
+    })?;
     let dtype = ElementDtype::from_wire(planned.dtype)?;
     let shape = planned.read_plan.logical_selection_shape.clone();
     let summary = read_tet_summary_v1(mmap)?;

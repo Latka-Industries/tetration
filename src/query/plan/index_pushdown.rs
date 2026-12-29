@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use half::f16;
 
-use crate::catalog::metadata::{CoordAxisV1, DatasetMetadataV1};
+use crate::catalog::metadata::DatasetMetadataV1;
 use crate::catalog::zone::{hex_le, sha256_hex};
 use crate::catalog::{
     DATASET_DTYPE_TAG_V1, GenerationSecondaryIndex, SECONDARY_INDEX_VERSION, SecondaryIndexEntry,
@@ -215,8 +215,7 @@ fn selection_coord_span(
     }
     let start_i = usize::try_from(start).ok()?;
     let stop_i = usize::try_from(stop_exclusive).ok()?;
-    let extent = usize::try_from(axis_extent).ok()?;
-    let coord = coord_axis_for_dimension(meta, axis, Some(extent))?;
+    let coord = meta.coord_axis(axis, axis_extent)?;
     if stop_i > coord.labels.len() {
         return None;
     }
@@ -234,27 +233,6 @@ fn selection_coord_span(
         return None;
     }
     Some((lo, hi))
-}
-
-fn coord_axis_for_dimension(
-    meta: &DatasetMetadataV1,
-    d: usize,
-    extent: Option<usize>,
-) -> Option<&CoordAxisV1> {
-    let coords = meta.coords.as_ref()?;
-    if let Some(names) = &meta.dim_names
-        && let Some(name) = names.get(d)
-        && let Some(c) = coords.get(name)
-    {
-        return Some(c);
-    }
-    if let Some(c) = coords.get(d.to_string().as_str()) {
-        return Some(c);
-    }
-    let extent = extent?;
-    let mut matches = coords.values().filter(|c| c.labels.len() == extent);
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
 }
 
 fn f64_from_le_hex(hex: &str) -> Option<f64> {

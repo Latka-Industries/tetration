@@ -9,17 +9,21 @@ fn usize_as_f64(n: usize) -> f64 {
 }
 
 impl ValueAccum {
+    /// Statistics with no identity value are NaN when no cells were folded.
     #[must_use]
     pub fn finish_f64(&self, kind: ReductionKind) -> f64 {
         match kind {
             ReductionKind::Sum => self.sum,
-            ReductionKind::Mean => {
-                if self.count == 0 {
-                    0.0
-                } else {
-                    self.sum / usize_as_f64(self.count)
-                }
+            ReductionKind::Mean
+            | ReductionKind::Min
+            | ReductionKind::Max
+            | ReductionKind::Var
+            | ReductionKind::Std
+                if self.count == 0 =>
+            {
+                f64::NAN
             }
+            ReductionKind::Mean => self.sum / usize_as_f64(self.count),
             ReductionKind::NanMean => {
                 if self.finite_count == 0 {
                     f64::NAN
@@ -87,17 +91,11 @@ impl ValueAccum {
         let mut null_count_scalar = None;
         match kind {
             ReductionKind::Sum => sum_scalar = Some(self.sum),
-            ReductionKind::Mean => {
-                mean_scalar = Some(if self.count == 0 {
-                    0.0
-                } else {
-                    self.sum / usize_as_f64(self.count)
-                });
-            }
-            ReductionKind::Min => min_scalar = Some(self.min),
-            ReductionKind::Max => max_scalar = Some(self.max),
-            ReductionKind::Var => var_scalar = Some(self.welford.population_variance()),
-            ReductionKind::Std => std_scalar = Some(self.welford.population_std()),
+            ReductionKind::Mean => mean_scalar = Some(self.finish_f64(kind)),
+            ReductionKind::Min => min_scalar = Some(self.finish_f64(kind)),
+            ReductionKind::Max => max_scalar = Some(self.finish_f64(kind)),
+            ReductionKind::Var => var_scalar = Some(self.finish_f64(kind)),
+            ReductionKind::Std => std_scalar = Some(self.finish_f64(kind)),
             ReductionKind::NanMean => nan_mean_scalar = Some(self.finish_f64(kind)),
             ReductionKind::NanStd => nan_std_scalar = Some(self.finish_f64(kind)),
             ReductionKind::Product => product_scalar = Some(self.product),

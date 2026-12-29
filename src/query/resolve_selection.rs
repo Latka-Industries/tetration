@@ -22,6 +22,13 @@ pub(crate) fn resolve_query_document_selection(
     {
         return Ok(());
     }
+    if selection.len() != shape.len() {
+        return Err(TetError::Validation(format!(
+            "selection must specify exactly {} axes (one per dataset dimension), got {}",
+            shape.len(),
+            selection.len()
+        )));
+    }
     let meta = dataset_meta.ok_or_else(|| {
         TetError::Validation(
             "selection coordinate labels require footer metadata for this dataset".into(),
@@ -54,17 +61,17 @@ fn resolve_axis_slice_labels(
             "selection[{axis}]: use either `stop` or `stop_label`, not both"
         )));
     }
-    let coord = coord_axis_for_dimension(meta, axis, extent).ok_or_else(|| {
+    let coord = meta.coord_axis(axis, extent).ok_or_else(|| {
         TetError::Validation(format!(
             "selection[{axis}] coordinate labels require `coords` for this axis in footer metadata"
         ))
     })?;
     if let Some(label) = sl.start_label.take() {
-        let idx = label_to_index(&coord, &label)?;
+        let idx = label_to_index(coord, &label)?;
         sl.start = Some(idx);
     }
     if let Some(label) = sl.stop_label.take() {
-        let idx = label_to_index(&coord, &label)?;
+        let idx = label_to_index(coord, &label)?;
         sl.stop = Some(idx);
     }
     let start = sl.start.unwrap_or(0);
@@ -85,28 +92,6 @@ fn resolve_axis_slice_labels(
         )));
     }
     Ok(())
-}
-
-fn coord_axis_for_dimension(
-    meta: &DatasetMetadataV1,
-    d: usize,
-    extent: u64,
-) -> Option<CoordAxisV1> {
-    let coords = meta.coords.as_ref()?;
-    if let Some(names) = &meta.dim_names
-        && let Some(name) = names.get(d)
-        && let Some(c) = coords.get(name)
-    {
-        return Some(c.clone());
-    }
-    if let Some(c) = coords.get(d.to_string().as_str()) {
-        return Some(c.clone());
-    }
-    // HDF5 CF import: coords keyed by axis name without dim_names.
-    let extent = usize::try_from(extent).ok()?;
-    let mut matches = coords.values().filter(|c| c.labels.len() == extent);
-    let first = matches.next()?;
-    matches.next().is_none().then(|| first.clone())
 }
 
 fn label_to_index(coord: &CoordAxisV1, label: &str) -> Result<u64, TetError> {

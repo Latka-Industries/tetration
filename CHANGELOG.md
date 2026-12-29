@@ -9,6 +9,10 @@
 
 ### Fixed
 
+- `mean`, `min`, `max`, `var`, and `std` return NaN when a filter keeps no cells. They previously returned 0.
+- A `selection` with labels and more axes than the dataset now returns an error. It used to panic.
+- `selection` labels, `label_filter`, label `group_by`, and secondary indexes no longer borrow coordinate labels that belong to another axis of the same length.
+- `materialize_query_transform_ram` and `execute_sharded_tier_c_multiprocess` accept axis names such as `"t"`.
 - Transform statistics now use only finite cells, so one NaN or infinity no longer wipes out `zscore`, `center`, `scale`, `l1`, or `l2` output.
 - Filtered `softmax` no longer counts rejected cells, and spilled transforms write NaN for chunks a filter skipped.
 - Filtered reductions no longer fail when a filter skips the leading chunks or every chunk.
