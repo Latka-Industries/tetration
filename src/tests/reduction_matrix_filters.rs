@@ -554,7 +554,7 @@ fn rejected_cells_are_masked_on_every_path() {
                 }
                 if op.contains("spill") && dt.is_integer() {
                     assert_eq!(
-                        std::fs::read(p.path.with_file_name("o.bin")).unwrap(),
+                        std::fs::read(ex.spill_f32_path.as_deref().unwrap()).unwrap(),
                         bytes
                     );
                 }
