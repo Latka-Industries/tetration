@@ -107,9 +107,9 @@ pub(crate) fn write_and_publish_sidecar(
     .map_err(TetError::Catalog)?;
 
     if let Some(parent) = parent_dataset_meta(mmap, ctx.source_dataset) {
+        dataset.coords = selected_coords(&parent, plan);
         dataset.attrs = parent.attrs;
         dataset.dim_names = parent.dim_names;
-        dataset.coords = parent.coords;
     }
     dataset
         .attrs
@@ -124,6 +124,73 @@ pub(crate) fn write_and_publish_sidecar(
 
     spill_policy::publish_output_file(&paths.draft, &paths.dest)?;
     Ok(())
+}
+
+/// Parent coords sampled like the selection. Coords that cannot be tied to one parent
+/// axis are dropped, since on the new shape they could attach to the wrong axis.
+fn selected_coords(
+    parent: &crate::catalog::DatasetMetadataV1,
+    plan: &ReadPlan,
+) -> Option<BTreeMap<String, crate::catalog::CoordAxisV1>> {
+    let out_shape = &plan.logical_selection_shape;
+    if *out_shape == plan.dataset_shape {
+        return parent.coords.clone();
+    }
+    let mut keys = Vec::new();
+    let mut wanted = Vec::new();
+    for (d, &extent) in plan.dataset_shape.iter().enumerate() {
+        let found = parent
+            .coord_entry(d, extent)
+            .filter(|(_, c)| c.labels.len() as u64 == extent);
+        let (key, coord) = found.unzip();
+        keys.push(key);
+        wanted.push(coord.map(|c| {
+            crate::catalog::CoordAxisV1 {
+                labels: (0..out_shape[d])
+                    .filter_map(|i| {
+                        let at = plan.selection_box_start[d] + i * plan.selection_step[d].max(1);
+                        c.labels.get(usize::try_from(at).ok()?).cloned()
+                    })
+                    .collect(),
+            }
+        }));
+    }
+
+    let build = |explicit: bool| {
+        let names = parent.dim_names.as_deref().unwrap_or_default();
+        let coords: BTreeMap<_, _> = keys
+            .iter()
+            .zip(&wanted)
+            .enumerate()
+            .filter_map(|(d, (key, coord))| {
+                let key = (*key)?;
+                let key = if explicit {
+                    names.get(d).cloned().unwrap_or_else(|| d.to_string())
+                } else {
+                    key.clone()
+                };
+                Some((key, coord.clone()?))
+            })
+            .collect();
+        crate::catalog::DatasetMetadataV1 {
+            dim_names: parent.dim_names.clone(),
+            coords: Some(coords),
+            ..Default::default()
+        }
+    };
+    let resolves = |meta: &crate::catalog::DatasetMetadataV1| {
+        wanted
+            .iter()
+            .enumerate()
+            .all(|(d, w)| meta.coord_axis(d, out_shape[d]) == w.as_ref())
+    };
+    // Keep the parent's keys unless a length match would now pick a different axis.
+    let coords = [false, true]
+        .into_iter()
+        .map(build)
+        .find(resolves)?
+        .coords?;
+    (!coords.is_empty()).then_some(coords)
 }
 
 fn build_transform_history(

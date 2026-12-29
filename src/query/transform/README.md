@@ -10,7 +10,7 @@ Implements the `transform` query operation: **pass 1** collects statistics over 
 | `stats.rs`    | Pass 1 — mean/std/min/max/etc. per `TransformMethod`                                               |
 | `apply.rs`    | Pass 2 — zscore, minmax, l1/l2 norm, center, scale, log1p, sqrt, softmax                           |
 | `target.rs`   | `write` target resolution (`ram`, `spill`, `switch`, `sidecar`)                                    |
-| `sidecar.rs`  | Draft `.tet` in cache → `publish_file` beside source; footer history + `{source}-{method}` dataset |
+| `sidecar.rs`  | Draft `.tet` in cache → `publish_file` beside source; footer history + `{source}-{method}` dataset; coords follow the selection |
 | `warnings.rs` | `TransformWarnings` (div-by-zero, invalid sqrt → NaN)                                              |
 
 ## Supported methods

@@ -36,6 +36,7 @@ mod concurrent_query;
 mod conformance;
 mod convert;
 mod convert_s3;
+mod coord_labels;
 mod covariance;
 mod device;
 mod distributed;
