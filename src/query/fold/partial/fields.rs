@@ -9,7 +9,7 @@ pub(crate) fn partial_arg_fields(
     out_shape: &[u64],
     cells: &[reduction::ArgIndexAccum],
 ) -> OperationPreviewFields {
-    let indices: Vec<u64> = cells.iter().map(reduction::ArgIndexAccum::index).collect();
+    let indices: Vec<Option<u64>> = cells.iter().map(reduction::ArgIndexAccum::index).collect();
     let mut fields = OperationPreviewFields {
         element_count: Some(element_count),
         reduced_shape: Some(out_shape.to_vec()),
@@ -49,13 +49,16 @@ pub(crate) fn partial_fields(
         reduction::ReductionKind::NormL1 => fields.reduced_norm_l1 = Some(reduced.to_vec()),
         reduction::ReductionKind::NormL2 => fields.reduced_norm_l2 = Some(reduced.to_vec()),
         reduction::ReductionKind::AllFinite => {
-            fields.reduced_all_finite = Some(cells.iter().map(|c| c.finish_bool(kind)).collect());
+            fields.reduced_all_finite =
+                Some(cells.iter().map(|c| Some(c.finish_bool(kind))).collect());
         }
         reduction::ReductionKind::AnyNan => {
-            fields.reduced_any_nan = Some(cells.iter().map(|c| c.finish_bool(kind)).collect());
+            fields.reduced_any_nan =
+                Some(cells.iter().map(|c| Some(c.finish_bool(kind))).collect());
         }
         reduction::ReductionKind::AnyInf => {
-            fields.reduced_any_inf = Some(cells.iter().map(|c| c.finish_bool(kind)).collect());
+            fields.reduced_any_inf =
+                Some(cells.iter().map(|c| Some(c.finish_bool(kind))).collect());
         }
         reduction::ReductionKind::NanCount => {
             fields.reduced_nan_count = Some(reduced.to_vec());

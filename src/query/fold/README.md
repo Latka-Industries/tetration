@@ -14,10 +14,12 @@ Chunk-local and merged **scalar reductions** (mean, sum, min, max, variance, nan
 | `reduction/`          | `ReductionKind`, Welford variance, scalar accumulators    |
 | `shared.rs`           | `FoldPlanOutcome` and shared helpers                      |
 | `variance_simd/`      | SIMD fast paths for float/integer variance                |
-| `window.rs`           | Windowed folds; injects pad slots after the scan          |
+| `window.rs`           | Windowed folds; injects pad slots and applies `min_count` |
 | `window_geometry.rs`  | Window spans, pad sides, and in-window arg indices        |
 
 `linear_scan.rs` streams from the handle retained by the `TetFile` that owns the mapping (`catalog/mapped_files.rs`). It never reopens `tet_path`; slices without a retained handle are scanned in place.
+
+`window.rs` finishes sequential and parallel scans in one place. A window below `min_count` is NaN, or `None` for boolean and `arg_*` reductions. `ArgIndexAccum::index` returns `None` when the accumulator holds no candidate, which covers every scalar, per-axis, grouped, and windowed path.
 
 ## `reduction/` detail
 

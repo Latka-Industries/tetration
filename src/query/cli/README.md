@@ -23,7 +23,7 @@ Formatting helpers for the **`tet`** binary (`query`, `info`, `qhist` output). N
 | `hints.rs`      | stderr hints (spill paths, warnings)         |
 | `mod.rs`        | `QueryOutputFormat`, `format_query_response` |
 
-`quiet` and `table` both show covariance / correlation matrices, `align` results, and the path of any spill or sidecar file. Table previews are capped at 16 values, and matrix grids at 16×16.
+`quiet` and `table` both show covariance / correlation matrices, `align` results, and the path of any spill or sidecar file. Table previews are capped at 16 values, and matrix grids at 16×16. Both also render per-axis and windowed boolean and `arg_*` reductions. `quiet`, `table`, and `stats` keep `null` for windows below `min_count` and for `arg_*` results with no cells.
 
 ## Query history
 

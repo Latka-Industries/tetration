@@ -1668,14 +1668,14 @@ fn plan_query_operation_argmin_argmax_scalar_and_partial() {
     let resp =
         plan_query_with_tet_mmap(&doc, Some(path.to_str().unwrap()), &mmap, Some(64)).unwrap();
     let ex = resp.execution.as_ref().unwrap();
-    assert_eq!(ex.operation_argmin_index, Some(0));
+    assert_eq!(ex.operation_argmin_index, Some(Some(0)));
     assert_eq!(ex.memory_strategy, Some("streaming_fold"));
 
     let doc = parse_query_json(r#"{"dataset":"a","arg_max":0}"#).unwrap();
     let resp =
         plan_query_with_tet_mmap(&doc, Some(path.to_str().unwrap()), &mmap, Some(64)).unwrap();
     let ex = resp.execution.as_ref().unwrap();
-    assert_eq!(ex.operation_reduced_argmax, Some(vec![1, 1, 1]));
+    assert_eq!(ex.operation_reduced_argmax, Some(vec![Some(1); 3]));
 }
 
 #[test]

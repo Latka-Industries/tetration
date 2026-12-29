@@ -4,6 +4,7 @@
 
 ### Added
 
+- `tet publish --drop DATASET` leaves a published dataset out of the next generation. Jobs accept a matching `drop` list (THI-903).
 - Opt-in CUDA hardware test sharing its cases with the ROCm test, and `mise cuda-modal` (`scripts/modal_cuda_test.py`) to run it on a Modal T4 (THI-926).
 - Multi-GPU sharding tests: `mise cuda-modal-multi` runs `cuda:multi` on two Modal T4s and checks each GPU's share of the work, and CI runs the same cases on fake devices.
 - Bench smoke timing history on GitHub Pages via `github-action-benchmark`; `bench-large` now also writes `chart.json` next to `report.json` (THI-896).
@@ -14,13 +15,18 @@
 
 ### Changed
 
+- `all_finite`, `any_nan`, and `any_inf` windows with fewer cells than `min_count` return `null`. In Rust these reduced fields are now `Vec<Option<bool>>` (THI-928).
+- `arg_min` and `arg_max` return `null` when no cells remain or a window is below `min_count`. They returned 0. A scalar result keeps its key with a `null` value, and the Rust fields now hold `Option<u64>` values (THI-932).
+- `correlation` returns NaN for every entry involving a constant variable, including its diagonal. It returned 0, and 1 on the diagonal (THI-931).
 - CI moves formatting, FFI header, and Python smoke checks into one quick job, runs FFI tests in the main suite, builds the C example in debug mode, folds the MSRV check into the Linux job, uses `rust-cache`, cancels outdated PR runs, keeps only the newest queued run on `main`, and also triggers on fixture, conformance, header, and script changes.
 
 ### Fixed
 
+- Publishing keeps the datasets and metadata already in the package, so appending gives the same result whether or not `tet gc` ran. Overwriting an existing dataset now takes `--replace` (THI-903).
+- Zarr export pads partial edge chunks to the full chunk shape, so the importer accepts stores whose chunk size doesn't divide the shape (THI-929).
+- HDF5 export writes attributes as strings, which re-import reads back. They were stored as bytes and dropped (THI-930).
 - `count`, `var`, and `std` with a GPU `device` now run on the CPU path and report `device_used: cpu` with `gpu_unsupported_op`. They were computed on the host but reported as GPU reductions.
 - GPU reductions on `f16` data return previews in `f16_preview`, matching the CPU path.
-
 - Pipelined GPU streaming no longer copies the whole file into memory (THI-915).
 - The CUDA memory check now uses free device memory. It used total memory.
 - CUDA reductions upload their input once. A failed device allocation or missing CUDA libraries now fall back to the CPU, where they used to panic.

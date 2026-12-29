@@ -127,3 +127,47 @@ fn ffi_open_invalid_path() {
         assert!(!CStr::from_ptr(tet_last_error()).to_bytes().is_empty());
     }
 }
+
+#[test]
+fn ffi_query_json_keeps_null_results() {
+    let path = sample_path();
+    unsafe {
+        let h = tet_open(path.as_ptr());
+        assert!(!h.is_null());
+        let q = CString::new(
+            r#"{"dataset":"temperature","window":{"axis":1,"size":2,"mode":"bins","min_count":2},"all_finite":[]}"#,
+        )
+        .unwrap();
+        let out = tet_query_json(h, q.as_ptr());
+        assert!(
+            !out.is_null(),
+            "{}",
+            CStr::from_ptr(tet_last_error()).to_string_lossy()
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(CStr::from_ptr(out).to_str().unwrap()).unwrap();
+        assert_eq!(
+            v["execution"]["operation_reduced_all_finite"],
+            serde_json::json!([true, null, true, null])
+        );
+        tet_string_free(out);
+
+        let q =
+            CString::new(r#"{"dataset":"temperature","filter":{"gt":1000},"arg_max":[]}"#).unwrap();
+        let out = tet_query_json(h, q.as_ptr());
+        assert!(
+            !out.is_null(),
+            "{}",
+            CStr::from_ptr(tet_last_error()).to_string_lossy()
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(CStr::from_ptr(out).to_str().unwrap()).unwrap();
+        assert_eq!(
+            v["execution"].get("operation_argmax_index"),
+            Some(&serde_json::Value::Null)
+        );
+        assert!(v["execution"].get("operation_argmin_index").is_none());
+        tet_string_free(out);
+        tet_close(h);
+    }
+}

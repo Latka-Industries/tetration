@@ -192,8 +192,8 @@ fn ref_cov(v: &[f64], shape: &[usize], axis: usize) -> (Vec<f64>, Vec<f64>) {
         .collect();
     let n = shape[axis] as f64;
     let (mut cov, mut corr) = (Vec::new(), Vec::new());
-    for (j, a) in vars.iter().enumerate() {
-        for (k, b) in vars.iter().enumerate() {
+    for a in &vars {
+        for b in &vars {
             let ((ma, va), (mb, vb)) = (mean_var(a), mean_var(b));
             let c = a
                 .iter()
@@ -202,16 +202,70 @@ fn ref_cov(v: &[f64], shape: &[usize], axis: usize) -> (Vec<f64>, Vec<f64>) {
                 .sum::<f64>()
                 / n;
             cov.push(c);
-            corr.push(if j == k {
-                1.0
-            } else if va == 0.0 || vb == 0.0 {
-                0.0
+            corr.push(if va == 0.0 || vb == 0.0 {
+                f64::NAN
             } else {
                 c / (va * vb).sqrt()
             });
         }
     }
     (cov, corr)
+}
+
+#[test]
+fn constant_variables_correlate_as_nan_on_every_path() {
+    // Four observations of three variables; the middle one is constant.
+    let vals = [1.0, 7.0, 9.0, 2.0, 7.0, 8.0, 3.0, 7.0, 7.0, 4.0, 7.0, 6.0];
+    let n = f64::NAN;
+    let want = [1.0, n, -1.0, n, n, n, -1.0, n, 1.0];
+    let q = r#","correlation":0"#;
+    let check = |got: Option<Vec<f64>>, ctx: &str| {
+        let got = got.unwrap();
+        assert!(same(&got, &want, 1e-9), "{ctx}: {got:?}");
+    };
+    for dt in DTYPES {
+        let fx = raw(dt, &[4, 3], &[2, 2], &vals);
+        assert!(same(&ref_cov(&vals, &fx.shape, 0).1, &want, 1e-9));
+        for (budget, strategy) in [
+            (1 << 30, "in_memory_materialize"),
+            (1, "temp_spill_materialize"),
+        ] {
+            let ex = public(
+                &fx,
+                &format!(r#"{q},"execution":{{"memory_budget_bytes":{budget}}}"#),
+            );
+            assert_eq!(ex.memory_strategy, Some(strategy));
+            let json = serde_json::to_value(&ex).unwrap();
+            assert!(json["operation_correlation"][4].is_null());
+            check(ex.operation_correlation, dt.wire_label());
+        }
+    }
+
+    let fx = raw(D::F32, &[4, 3], &[2, 2], &vals);
+    let ex = execute_sharded_tier_c_local(
+        &fx.bytes,
+        &fx.plan(""),
+        &op(q),
+        D::F32,
+        3,
+        ShardPartition::Interleaved,
+        None,
+    )
+    .unwrap();
+    check(ex.operation_correlation, "sharded");
+
+    // Workers return input cells over JSON; the coordinator computes the matrix.
+    let (d, plan, parts) = via_workers(&fx, "", q);
+    let dense: Vec<_> = parts.into_iter().map(|p| p.dense.unwrap()).collect();
+    let (cells, _) = assemble_dense_f32(&dense, plan.logical_element_count, false).unwrap();
+    let cells: Vec<f64> = cells.into_iter().map(f64::from).collect();
+    let f = crate::query::materialize::stats::run_tier_c_values(
+        cells,
+        &plan,
+        d.operation.as_ref().unwrap(),
+    )
+    .unwrap();
+    check(f.correlation, "worker protocol");
 }
 
 #[test]

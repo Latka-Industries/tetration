@@ -656,7 +656,7 @@ fn window_query(g: &mut Gen, ds: &Dataset, nth: usize) -> Query {
         "nan" => Some(f64::NAN),
         _ => ds.fill_value(),
     };
-    let mut k = fold_op(g, ds, g.index * 4 + nth + 7);
+    let k = fold_op(g, ds, g.index * 4 + nth + 7);
     let slice = g.chance(30);
     let filter = g.chance(25);
     let mut s = select(g, ds, slice, filter);
@@ -666,11 +666,6 @@ fn window_query(g: &mut Gen, ds: &Dataset, nth: usize) -> Query {
     let size = g.range(1, n.min(5));
     let step = if mode == "rolling" { g.range(1, 3) } else { 1 };
     let min_count = if g.chance(30) { g.range(1, size) } else { 1 };
-    // Excluded: boolean window results ignore `min_count` and return a plain bool
-    // where the docs promise NaN.
-    if matches!(k, K::AllFinite | K::AnyNan | K::AnyInf) && (filter || min_count > 1) {
-        k = K::NanCount;
-    }
     let by_name = g.chance(70);
     let mut w = json!({
         "axis": ds.axis(axis, by_name),
@@ -754,13 +749,16 @@ fn window_query(g: &mut Gen, ds: &Dataset, nth: usize) -> Query {
             }
         }
     }
+    // `actual` reads a null boolean or index cell as NaN.
     let want = cells
         .iter()
         .zip(&real)
-        .map(|(c, &r)| match k {
-            _ if r >= min_count => reference(k, c),
-            K::ArgMin | K::ArgMax => 0.0,
-            _ => f64::NAN,
+        .map(|(c, &r)| {
+            if r >= min_count {
+                reference(k, c)
+            } else {
+                f64::NAN
+            }
         })
         .collect();
     s.finish(ds, Some(op), Some(wide(&out)), want)

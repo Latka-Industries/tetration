@@ -33,8 +33,16 @@ pub(super) fn fmt_u64_list(values: &[u64], inline_max: usize) -> String {
     fmt_list(values, inline_max, |v| v.to_string())
 }
 
-pub(super) fn fmt_bool_list(values: &[bool], inline_max: usize) -> String {
-    fmt_list(values, inline_max, |v| v.to_string())
+/// `None` prints as `null`, matching the JSON output.
+pub(super) fn fmt_nullable<T: ToString>(v: Option<T>) -> String {
+    v.map_or_else(|| "null".to_owned(), |v| v.to_string())
+}
+
+pub(super) fn fmt_nullable_list<T: Copy + ToString>(
+    values: &[Option<T>],
+    inline_max: usize,
+) -> String {
+    fmt_list(values, inline_max, fmt_nullable)
 }
 
 fn fmt_list<T: Copy>(values: &[T], inline_max: usize, fmt_one: impl Fn(T) -> String) -> String {

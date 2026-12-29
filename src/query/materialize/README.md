@@ -23,7 +23,7 @@ The `_parallel` variants check before any write that planned chunks cover distin
 | `shared.rs`                  | Common decode loop helpers                            |
 | `validate.rs`                | Geometry checks before allocate                       |
 | `stats.rs`                   | Tier-C statistics, in RAM or inside a spill mapping   |
-| `covariance.rs`              | Pairwise covariance / correlation matrices            |
+| `covariance.rs`              | Pairwise covariance / correlation matrices (constant variables correlate as NaN) |
 | `types.rs`                   | `DecodePreviewBundle`, backing enums                  |
 
 Spill export decodes every dtype directly into the output mapping. Spilled tier-C statistics run on the stored dtype inside the mapping. Per-axis statistics gather one output cell's values at a time, using a scratch file above 8 MiB.

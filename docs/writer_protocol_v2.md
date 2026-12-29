@@ -35,7 +35,7 @@ Same *logical* model locally and on object stores: cloud is transport for parts 
 | **E** | Overlap / schema | **Reject** overlapping chunk claims in one `G` when content **differs**. Identical overlap (`part_sha256` / matching chunk bytes) = **allow** (idempotent retry). **New datasets in G+1 OK.** Dtype/shape change of an existing name = **reject** by default (opt-in replace is a separate publish flag; never mutate sealed `G`). |
 | **F** | Package identity | Root `PROTOCOL` with `protocol_version: 2`. Generation ids = monotonic `u64`, **never reuse**. |
 | **G** | Publish lock | Exclusive create of `publishing/<G>/`. Stale lock: age > N (default **1h**) + no heartbeat → verify/repair may **quarantine**; no auto-steal without `--force`. |
-| **H** | Append | Standalone `.tet` + `TetWriterSession::open_append` = **v1**. Package “append” = ingest → **publish G+1**. Never mutate `packed.tet` in place. |
+| **H** | Append | Standalone `.tet` + `TetWriterSession::open_append` = **v1**. Package “append” = ingest → **publish G+1**, which [carries forward](#carry-forward) the datasets in `CURRENT`. Never mutate `packed.tet` in place. |
 | **I** | Compact / publish / pack | **`publish`** = build `packed.tet` + flip `CURRENT`. **Compact** = optional pre-merge inside the same commit. **`pack` CLI** = copy sealed `G` → standalone `.tet` (no `CURRENT` flip). |
 | **J** | GC / pins | Retain at least **`current` and `current-1`**. Older GC is opt-in. Do not unlink under an active mmap. |
 | **K** | Atomic `CURRENT` | 0.2: POSIX write-temp + `rename` on same filesystem. 0.3: CAS/conditional write; same logical pointer. |
@@ -136,28 +136,44 @@ example.tet.d/
 
 1. **Freeze** an explicit **part-id list** (decision **C**). If using a staging scan, snapshot the list into memory/`MANIFEST` draft *before* building; parts sealed after the snapshot are not in this `G`.
 2. Exclusive-create `publishing/<G>/` (decision **G**). On collision: abort (not corruption). Heartbeat file while working; default stale threshold **1h**.
-3. Build **`packed.tet`** (layout v1) from the frozen parts (optional compact/merge first — decision **I**).
-4. Fsync `packed.tet`; recompute per-chunk zone maps into `ZONE.json` and, when a dataset qualifies, value postings into `INDEX.json` (do not edit staging); write `MANIFEST.json` with: `G`, frozen part ids, provenance checksums, catalog summary, checksum of `packed.tet`, `zone_maps: "required"` plus the `ZONE.json` checksum, and `secondary_indexes` of `"present"` (plus the `INDEX.json` checksum) or `"omitted"` (no index file). See [`secondary_indexes.md`](secondary_indexes.md).
+3. Read `CURRENT` once and build **`packed.tet`** (layout v1) from that generation plus the new frozen parts ([carry-forward](#carry-forward); optional compact/merge first — decision **I**).
+4. Fsync `packed.tet`; recompute per-chunk zone maps into `ZONE.json` and, when a dataset qualifies, value postings into `INDEX.json` (do not edit staging); write `MANIFEST.json` with: `G`, frozen part ids, `lineage`, provenance checksums, catalog summary, checksum of `packed.tet`, `zone_maps: "required"` plus the `ZONE.json` checksum, and `secondary_indexes` of `"present"` (plus the `INDEX.json` checksum) or `"omitted"` (no index file). See [`secondary_indexes.md`](secondary_indexes.md).
 5. Move/rename completed tree into `generations/<G>/` (must contain `packed.tet` + `MANIFEST`).
-6. Atomically set `CURRENT` → `G`.
-7. Staging GC optional afterward (decision **D**): sealed verify must **not** require staging files.
+6. Atomically set `CURRENT` → `G`, provided `CURRENT` still names the generation read in step 3.
+7. Staging GC optional afterward (decision **D**): sealed verify must **not** require staging files, and later publishes do not depend on them.
 
-**Local locking:** `publish_parts` takes the `publishing/<G>/` lock before it builds and merges inside that directory. A second publisher for the same `G` fails with a lock-held error and leaves the holder's files alone. If the build or seal returns an error, the holder removes its lock directory, so a retry needs no `--abort`. A process that crashes still leaves the directory behind.
+**Local locking:** `publish_parts` takes the `publishing/<G>/` lock before it reads `CURRENT`, checks the parts, and merges inside that directory. Store publish also holds its claim while checking and building. A second publisher for the same `G` fails with a lock-held error and leaves the holder's files alone. If the build or seal returns an error, the holder removes its lock directory, so a retry needs no `--abort`. A process that crashes still leaves the directory behind.
 
 **Stale lock:** if `publishing/<G>/` is older than N and heartbeat is dead, `tet verify` / `tet repair` may **quarantine** the dir. Taking over requires explicit **`--force`** (decision **G**). On `PackageStore`, the same rule is [`PublishOptions::force`](../src/catalog/store/publish_lock.rs) via `begin_publish_store` / `publish_staged_parts_with_options` (0.3.2).
 
+### Carry-forward
+
+Amendment ([THI-903](https://linear.app/thicclatka/issue/THI-903)): a publish builds `G+1` from the `CURRENT` generation plus the new parts in the frozen list. Datasets in `CURRENT` keep their chunks and dataset metadata, so the values and dataset metadata in `G+1` are the same whether or not staging GC ran. Local and object-store publish share these rules, and a dry run runs the same checks.
+
+- **Already published parts.** A part that this lineage has applied is skipped. It is not applied again and takes part in no conflict check, so a dropped or replaced dataset does not come back from leftover staging. A part is identified by part id, session id, `part_sha256`, and the `staging_nonce` that tetration writers add to `PART_META.json`. Staging the same bytes again after GC therefore creates a new part. A publish in which every selected part was already applied seals `G+1` with unchanged content.
+- **Explicit part lists.** `--parts` (and every library call) chooses which parts to add. Unselected staged parts are left for a later publish, and datasets in `CURRENT` stay.
+- **Conflicts with `CURRENT`.** Decision **E** applies between new parts and `CURRENT`. A dtype, shape, or `chunk_shape` change is a `SchemaConflict`. An overlapping claim with different bytes is a `ClaimOverlap`, naming the earlier part. An overlap is identical when the new part's chunks equal the published dataset's chunks, or, against a chunk-range claim, equal the published chunks inside that claim. Disjoint chunk-range claims add their chunks to the published ones.
+- **Replace.** `--replace NAME` discards the `CURRENT` copy of `NAME`, chunks and metadata, and builds it from the new parts alone. This allows changes to dtype, shape, values, and metadata. New parts must still agree with each other. If no new part contains `NAME`, the dataset is kept unchanged.
+- **Drop.** `--drop NAME` leaves `NAME` out of `G+1`. It works with an empty part list. The publish is rejected when `NAME` is not in `CURRENT`, is also replaced, is contained in a new part of the same publish, or when no dataset would remain.
+- **Layout.** Carried datasets come first, in `CURRENT` order, followed by new ones. A first publish, or one that keeps nothing from `CURRENT`, is built from the new parts alone. An unchanged republish copies the `CURRENT` image.
+- **Lineage.** `MANIFEST.part_ids` still lists exactly the frozen ids. The optional `MANIFEST.lineage` object records `base_generation`, `consumed_parts` (applied parts still in staging), and `claims` (the claims behind each dataset). Readers may ignore it.
+- **Older generations.** Without `lineage`, a staged part named in `part_ids` counts as applied when its chunks are in `packed.tet`, and its claims are reused. Other datasets are treated as full-grid when complete and are checked chunk by chunk when sparse.
+- **Consistency.** `CURRENT` is read once while holding `publishing/<G>/`, and the pointer moves only if it still names that generation. Otherwise the publish fails with `InvalidCurrent`. Callers of `seal_staged_generation` should pass `lineage.base_generation` as `expected_current`.
+
+The optional `SEMANTICS.json` sidecar is not carried forward.
+
 ### Merged metadata
 
-A publish of one part keeps that part's footer as it is. When `merge_tet_files` combines two or more parts (local and object-store publish), it writes the merged footer `metadata` before zone maps and secondary indexes are built, so both see it.
+A publish built from one part alone keeps that part's footer as it is. When datasets carry forward from `CURRENT`, that generation is the first merge source, named `generation/<G>` in conflicts. When `merge_tet_files` combines two or more parts (local and object-store publish), it writes the merged footer `metadata` before zone maps and secondary indexes are built, so both see it.
 
 - **Dataset metadata.** Each dataset keeps its `attrs` (including `tetration_categories` and `_FillValue`), `dim_names`, and `coords`. Entries that name no dataset in their own part are dropped.
-- **Same dataset in several parts.** `attrs` and `coords` are combined key by key, and `dim_names` as a whole. A value that only one part sets is kept. Equal values are kept once. Different values for the same key or for `dim_names` **reject** the publish (`CatalogError::MetadataConflict`), naming the dataset, the field, and both parts. `--replace` does not override this.
+- **Same dataset in several parts.** `attrs` and `coords` are combined key by key, and `dim_names` as a whole. A value that only one part sets is kept. Equal values are kept once. Different values for the same key or for `dim_names` **reject** the publish (`CatalogError::MetadataConflict`), naming the dataset, the field, and both parts. `--replace` discards the `CURRENT` metadata but does not override conflicts between new parts.
 - **Same meaning under different keys.** The publish is also rejected when the combination would change a part's effective fill value (`_FillValue`, `missing_value`, `fill_value`) or the coordinates it resolves for an axis, for example `coords.time` in one part and different labels under `coords.0` in another.
 - **File-level metadata.** `metadata.file` fields `tool`, `library_version`, and `created_at` are each kept only when every part has the same value. Otherwise that field is omitted. Differences here never fail a publish.
 - **Limits.** The merged metadata must fit [`MetadataLimitsV1`](../src/catalog/metadata.rs), including 256 datasets with metadata, 64 attrs per dataset, and 16 MiB in total. Metadata that does not fit the 64 KiB footer is spilled. Exceeding a limit rejects the publish, and nothing is truncated.
 - **Other footer content.** Per-part `history` rows and embedded indexes are not carried over. `MANIFEST` records the part ids, and indexes are rebuilt at seal.
 
-Metadata is compared only within one publish set. A later generation may carry different metadata for the same dataset. `tet publish --dry-run` runs the same metadata checks.
+The same comparison applies between `CURRENT` and new parts. Use `--replace` to give a dataset different metadata in a later generation. `tet publish --dry-run` runs the same metadata checks.
 
 ### Crash behavior
 
@@ -188,7 +204,7 @@ Metadata is compared only within one publish set. A later generation may carry d
 | `layout_version` | Remains **1** inside `packed.tet`. Package uses **`protocol_version: 2`**. |
 | Multi-file generation mmap | **Out of scope for 0.2** (decision **A**). |
 | `TetWriterSession::open_append` on standalone `.tet` | Still v1 (decision **H**). |
-| Package append | New parts + publish **G+1** only. |
+| Package append | New parts + publish **G+1** only; `G+1` carries forward `CURRENT`. |
 
 ---
 
@@ -212,7 +228,7 @@ Metadata is compared only within one publish set. A later generation may carry d
 | Generation sealed with no secondary-index field (pre-0.4.5 manifest) | **Warn** (advisory) | `secondary_indexes` |
 | Overlapping claims with differing bytes at publish time | **Error** (publish reject) | — (never seals) |
 | Overlapping claims with identical bytes | **OK** (idempotent) | — |
-| Conflicting metadata for one dataset across parts | **Error** (publish reject) | — (never seals) |
+| Conflicting metadata for one dataset across parts or vs `CURRENT` | **Error** (publish reject) | — (never seals) |
 | Duplicate chunk coords inside sealed `packed.tet` | **Error** | `chunk_coords` |
 | `MANIFEST` part ids missing from staging | **OK** if `packed.tet` verifies (decision **D**) | — |
 | Incomplete `publishing/<G>/` (live lock) | **Warn** | `publishing_incomplete` |
@@ -225,7 +241,7 @@ Crash mid-publish must leave prior `CURRENT` readable; incomplete `G` is never r
 
 **GC (decision J):** default retain `current` and `current-1`. Deleting older `generations/<G>/` is opt-in (`tet gc --apply`); never unlink a `packed.tet` that may still be mmap’d. Staging leftovers after publish are also optional GC (decision D). [`prune_store`](../src/catalog/store/prune.rs) is that rule on [`PackageStore`](../src/catalog/store/mod.rs): dry-run unless apply is set; an open [`TetPackagePin`](../src/catalog/package.rs) or [`PinnedPackedTet`](../src/catalog/store/pin.rs), and any live `publishing/<G>` claim, are refused; prune does not write `CURRENT`.
 
-Library: [`verify_tet_package`](../src/verify/package.rs). CLI: `tet verify path.tet.d`. Repair: `tet repair path.tet.d --apply quarantine_publish` for stale locks. Finding-code table: [`docs/cli.md`](cli.md#package-finding-check-names). Reject / mid-publish coverage: `src/tests/package_verify.rs`, `src/tests/publish.rs` ([THI-466](https://linear.app/thicclatka/issue/THI-466), [THI-480](https://linear.app/thicclatka/issue/THI-480)).
+Library: [`verify_tet_package`](../src/verify/package.rs). CLI: `tet verify path.tet.d`. Repair: `tet repair path.tet.d --apply quarantine_publish` for stale locks. Finding-code table: [`docs/cli.md`](cli.md#package-finding-check-names). Reject / mid-publish coverage: `src/tests/package_verify.rs`, `src/tests/publish.rs`, `src/tests/publish_carry.rs` ([THI-466](https://linear.app/thicclatka/issue/THI-466), [THI-480](https://linear.app/thicclatka/issue/THI-480)).
 
 ---
 
@@ -234,7 +250,7 @@ Library: [`verify_tet_package`](../src/verify/package.rs). CLI: `tet verify path
 | Command | Role |
 | ------- | ---- |
 | `tet ingest` | Shard writer → `staging/` |
-| `tet publish` | Freeze part list → build `packed.tet` → flip `CURRENT` (`--dry-run` = claim/schema/metadata checks only; `--replace NAME` = opt-in dtype/shape change vs CURRENT; `--abort --generation G` drops a stuck lock) |
+| `tet publish` | Freeze part list → build `packed.tet` from `CURRENT` + new parts → flip `CURRENT` (`--dry-run` = claim/schema/metadata/drop checks only; `--replace NAME` = rebuild NAME from new parts; `--drop NAME` = leave NAME out; `--abort --generation G` drops a stuck lock) |
 | `tet compact` | Optional merge of parts **during** publish (not a separate visibility step) |
 | `tet pack` | Copy sealed `G`’s `packed.tet` → standalone `.tet` (optional `--remove-package` after verified copy) |
 | `tet gc` | Local `.tet.d`: drop leftover `staging/` and sealed generations older than `CURRENT` / `CURRENT-1` (dry-run; `--apply`). `s3://bucket/prefix` uses [`prune_store`](../src/catalog/store/prune.rs) with the same retention; pass `--protect-generation G` for an open pin this process cannot see. Does not write `CURRENT`. |

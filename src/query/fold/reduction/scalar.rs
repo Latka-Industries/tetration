@@ -52,8 +52,9 @@ impl ArgIndexAccum {
         }
     }
 
-    pub fn index(&self) -> u64 {
-        self.best_idx
+    /// Winning index, or `None` when no cell was folded. NaN cells count as candidates.
+    pub fn index(&self) -> Option<u64> {
+        self.have.then_some(self.best_idx)
     }
 
     /// Wire snapshot for distributed merge.
@@ -93,7 +94,7 @@ impl ArgIndexAccum {
     }
 
     pub fn finish_scalar(self, kind: ReductionKind, element_count: usize) -> ScalarReductionResult {
-        let idx = self.best_idx;
+        let idx = self.index();
         let mut argmin_index = None;
         let mut argmax_index = None;
         match kind {
@@ -131,8 +132,8 @@ pub(crate) struct ScalarReductionResult {
     pub nan_count_scalar: Option<f64>,
     pub inf_count_scalar: Option<f64>,
     pub null_count_scalar: Option<f64>,
-    pub argmin_index: Option<u64>,
-    pub argmax_index: Option<u64>,
+    pub argmin_index: Option<Option<u64>>,
+    pub argmax_index: Option<Option<u64>>,
 }
 
 impl ScalarReductionResult {

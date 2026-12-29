@@ -112,6 +112,45 @@ fn covariance_and_correlation_render_in_every_format() {
 }
 
 #[test]
+fn undefined_correlation_renders_in_every_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("const.tet");
+    let data = [1.0f32, 5.0, 2.0, 5.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let mut session = TetWriterSession::create(&path);
+    session
+        .push_dataset(TetDatasetWrite::f32_row_major("a", &[2, 2], &[2, 2], data).unwrap())
+        .unwrap();
+    session.commit().unwrap();
+
+    let query = json!({"dataset": "a", "correlation": [0]});
+    let response = execute(&path, &query, 0);
+    let (job_line, job_data) = job_step(&path, &query, 0);
+    for line in [render(&response, QueryOutputFormat::Quiet), job_line] {
+        assert_kv(&line, "matrix", "[1,NaN,NaN,NaN]");
+    }
+    for format in TABLES {
+        let text = render(&response, format);
+        assert_eq!(text.matches("NaN").count(), 3, "{text}");
+    }
+    let want = json!([1.0, null, null, null]);
+    for format in [QueryOutputFormat::Full, QueryOutputFormat::Json] {
+        let v: Value = serde_json::from_str(&render(&response, format)).unwrap();
+        assert_eq!(v["execution"]["operation_correlation"], want);
+    }
+    let stats: Value = serde_json::from_str(&render(&response, QueryOutputFormat::Stats)).unwrap();
+    for v in [stats, job_data] {
+        assert!(
+            v.to_string()
+                .contains(r#""operation_correlation":[1.0,null,null,null]"#),
+            "{v}"
+        );
+    }
+}
+
+#[test]
 fn large_matrix_table_is_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wide.tet");

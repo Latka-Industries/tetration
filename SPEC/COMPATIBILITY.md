@@ -106,6 +106,7 @@ A compatible reader **MAY ignore** without refusing open:
 | Unknown `MANIFEST` keys | Still pin `packed.tet` when required keys validate |
 | Missing `ZONE.json` / `INDEX.json` / embedded zone/index refs | Answers unchanged; no chunk-skip optimization |
 | `MANIFEST.secondary_indexes = "omitted"` or pre-0.4.5 manifests without the field | Open OK |
+| `MANIFEST.lineage` and `PART_META.staging_nonce` | Readers may ignore them; older manifests without `lineage` can still be carried forward |
 | Embedded index present but unusable (bad hash / unknown kind) | Open OK; fall back (do not drop chunks) |
 | Declared semantics / caller policy files | Open/query OK; interpretation is caller-side |
 | Superblock `flags` bits other than bit `0` | **SHOULD** refuse if a set unknown bit is documented as “must understand”; until such bits exist, writers keep them 0 and readers only honor bit `0` |
@@ -154,6 +155,7 @@ Hosts **SHOULD** fail fast when a required capability is missing rather than par
 - Writers **MUST** set reserved fields and undefined flag bits to **0**.
 - Writers **MUST NOT** reuse generation ids.
 - Writers **MUST NOT** rewrite sealed `generations/<G>/packed.tet` in place; publish `G+1`.
+- A committer that carries datasets forward **SHOULD** write `MANIFEST.lineage`. A committer that omits it leaves the next publish to infer applied parts and claims.
 - New optional sidecars **SHOULD** be content-addressed or hashed in `MANIFEST` when verify is expected to check them.
 - Additive query keys require a SPEC + CHANGELOG amendment and reference-engine support before any “compatible” claim.
 

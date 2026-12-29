@@ -2,7 +2,12 @@
 
 use super::convert::{materialize_dataset_le_bytes, small_zarr, zarr_array_le_bytes};
 use super::verify::assert_tet_verify_ok;
-use crate::catalog::read_tet_summary_v1;
+use std::path::Path;
+
+use crate::catalog::{
+    CHUNK_PAYLOAD_CODEC_V1, DATASET_DTYPE_TAG_V1, TetDatasetWrite, TetWriterSession,
+    read_tet_summary_v1,
+};
 use crate::convert::convert_zarr_to_tet_with_progress;
 use crate::export::export_tet_to_zarr;
 use crate::layout::mmap_file_read;
@@ -61,6 +66,87 @@ fn export_preserves_logical_f32_after_convert() {
     assert_eq!(got, want);
     let summary = read_tet_summary_v1(&mmap).unwrap();
     assert_eq!(summary.datasets.len(), 4);
+}
+
+/// Write one `i32` dataset whose cells count up from 1, and return its bytes.
+fn write_counting_tet(path: &Path, shape: &[u64], chunk: &[u64], codec: u32) -> Vec<u8> {
+    let n = i32::try_from(shape.iter().product::<u64>()).unwrap();
+    let data: Vec<u8> = (1..=n).flat_map(i32::to_le_bytes).collect();
+    let mut ds =
+        TetDatasetWrite::row_major("a", DATASET_DTYPE_TAG_V1.i32, shape, chunk, data.clone())
+            .unwrap();
+    ds.chunk_codec = codec;
+    let mut session = TetWriterSession::create(path);
+    session.push_dataset(ds).unwrap();
+    session.commit().unwrap();
+    data
+}
+
+#[test]
+fn export_zarr_pads_partial_edge_chunks() {
+    // 1-D, 2-D, 3-D, only the outer axis partial, and a chunk larger than the array.
+    let cases: [(&[u64], &[u64]); 6] = [
+        (&[7], &[3]),
+        (&[5, 7], &[2, 3]),
+        (&[3, 5, 4], &[2, 3, 3]),
+        (&[5, 4], &[2, 2]),
+        (&[2, 3], &[4, 5]),
+        (&[2, 5], &[4, 2]),
+    ];
+    for codec in [CHUNK_PAYLOAD_CODEC_V1.raw, CHUNK_PAYLOAD_CODEC_V1.zstd] {
+        for (shape, chunk) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let tet = dir.path().join("in.tet");
+            let want = write_counting_tet(&tet, shape, chunk, codec);
+            let store = dir.path().join("out.zarr");
+            export_tet_to_zarr(&tet, &store).unwrap();
+
+            let fitted: u64 = chunk.iter().zip(shape).map(|(&c, &n)| c.min(n)).product();
+            let cells = usize::try_from(fitted).unwrap();
+            let summary = read_tet_summary_v1(&std::fs::read(&tet).unwrap()).unwrap();
+            let mut nonzero = 0;
+            for entry in &summary.chunks {
+                let mut path = store.join("a").join("c");
+                for i in &entry.chunk_index[..shape.len()] {
+                    path.push(i.to_string());
+                }
+                let mut bytes = std::fs::read(path).unwrap();
+                if CHUNK_PAYLOAD_CODEC_V1.is_zstd(codec) {
+                    bytes = zstd::decode_all(bytes.as_slice()).unwrap();
+                }
+                assert_eq!(bytes.len(), cells * 4, "{shape:?} / {chunk:?}");
+                nonzero += bytes
+                    .chunks_exact(4)
+                    .filter(|cell| cell.iter().any(|&b| b != 0))
+                    .count();
+            }
+            assert_eq!(nonzero * 4, want.len(), "padding must be zero");
+
+            let back = dir.path().join("back.tet");
+            crate::convert::convert_to_tet(&store, &back).unwrap();
+            let got = materialize_dataset_le_bytes(&std::fs::read(&back).unwrap(), "a");
+            assert_eq!(got, want, "{shape:?} / {chunk:?}");
+        }
+    }
+}
+
+#[test]
+fn export_zarr_places_edge_rows_in_the_full_chunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let tet = dir.path().join("in.tet");
+    // Rows [1 2 3], [4 5 6], [7 8 9] in 2x2 chunks.
+    write_counting_tet(&tet, &[3, 3], &[2, 2], CHUNK_PAYLOAD_CODEC_V1.raw);
+    let store = dir.path().join("out.zarr");
+    export_tet_to_zarr(&tet, &store).unwrap();
+    for (key, cells) in [
+        ("0/0", [1i32, 2, 4, 5]),
+        ("0/1", [3, 0, 6, 0]),
+        ("1/0", [7, 8, 0, 0]),
+        ("1/1", [9, 0, 0, 0]),
+    ] {
+        let want: Vec<u8> = cells.iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(std::fs::read(store.join("a/c").join(key)).unwrap(), want);
+    }
 }
 
 #[cfg(feature = "tetration-hdf5")]
@@ -196,6 +282,64 @@ mod hdf5_export {
                 .any(|n| n == "units" || n == "long_name" || n == "tetration_dtype"),
             "expected basic attrs on exported temperature, got {names:?}"
         );
+    }
+
+    #[test]
+    fn export_hdf5_string_attrs_round_trip() {
+        use std::collections::BTreeMap;
+
+        use hdf5_metno::types::VarLenUnicode;
+
+        use crate::catalog::{
+            DATASET_DTYPE_TAG_V1, MetadataLimitsV1, TetDatasetWrite, TetWriterSession,
+        };
+
+        super::super::ensure_hdf5_no_file_locking();
+        let dir = tempfile::tempdir().unwrap();
+        let tet = dir.path().join("in.tet");
+        let h5_out = dir.path().join("out.h5");
+        let back = dir.path().join("back.tet");
+
+        let limit = MetadataLimitsV1::DEFAULT.attr_string_bytes;
+        let attrs = BTreeMap::from([
+            ("units".to_owned(), "°C".to_owned()),
+            ("long_name".to_owned(), "温度 🌡".to_owned()),
+            ("description".to_owned(), "x".repeat(limit)),
+        ]);
+        let mut ds = TetDatasetWrite::row_major(
+            "g/a",
+            DATASET_DTYPE_TAG_V1.i32,
+            &[2, 2],
+            &[2, 2],
+            vec![0; 16],
+        )
+        .unwrap();
+        ds.attrs.clone_from(&attrs);
+        ds.dim_names = Some(vec!["row".to_owned(), "col".to_owned()]);
+        let mut session = TetWriterSession::create(&tet);
+        session.push_dataset(ds).unwrap();
+        session.commit().unwrap();
+        export_tet_to_hdf5(&tet, &h5_out).unwrap();
+
+        let mut want = attrs;
+        want.insert("dim_names".to_owned(), "row,col".to_owned());
+        want.insert("tetration_dtype".to_owned(), "i32".to_owned());
+        {
+            let file = hdf5_metno::File::open(&h5_out).unwrap();
+            let read = |at: &hdf5_metno::Location, key: &str| {
+                let v: VarLenUnicode = at.attr(key).unwrap().read_scalar().unwrap();
+                v.as_str().to_owned()
+            };
+            assert_eq!(read(&file, "tetration_export"), env!("CARGO_PKG_VERSION"));
+            let ds = file.dataset("g/a").unwrap();
+            for (key, value) in &want {
+                assert_eq!(&read(&ds, key), value, "{key}");
+            }
+        }
+
+        convert_h5_to_tet_with_progress(&h5_out, &back, 1, None::<fn(_)>).unwrap();
+        let summary = read_tet_summary_v1(&std::fs::read(&back).unwrap()).unwrap();
+        assert_eq!(summary.metadata.datasets["g/a"].attrs, want);
     }
 }
 

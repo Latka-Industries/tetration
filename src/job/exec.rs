@@ -400,6 +400,7 @@ pub(super) fn execute(
             abort: s.abort,
             dry_run: s.dry_run,
             replace: s.replace.clone(),
+            drop: s.drop.clone(),
             quiet: s.quiet,
         }),
         Step::Compact(s) => run_compact(s, root),
@@ -1016,6 +1017,7 @@ struct PublishArgs {
     abort: bool,
     dry_run: bool,
     replace: Vec<String>,
+    drop: Vec<String>,
     quiet: bool,
 }
 
@@ -1027,6 +1029,7 @@ fn run_compact(s: &CompactStep, root: &Path) -> StepResult<StepOutput> {
         abort: false,
         dry_run: false,
         replace: s.replace.clone(),
+        drop: s.drop.clone(),
         quiet: s.quiet,
     })?;
     if !s.quiet {
@@ -1066,7 +1069,7 @@ fn run_publish(opts: &PublishArgs) -> StepResult<StepOutput> {
         Some(ids) if !ids.is_empty() => ids.clone(),
         _ => {
             let sealed = list_sealed_parts(&pkg).at(at)?;
-            if sealed.is_empty() {
+            if sealed.is_empty() && opts.drop.is_empty() {
                 return Err("no sealed staging parts to publish (run ingest first)".into());
             }
             sealed.into_iter().map(|(_, m)| m.part_id).collect()
@@ -1074,6 +1077,7 @@ fn run_publish(opts: &PublishArgs) -> StepResult<StepOutput> {
     };
     let options = PublishPartsOptions {
         replace: opts.replace.clone(),
+        drop: opts.drop.clone(),
     };
     if opts.dry_run {
         let validation =

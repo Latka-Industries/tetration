@@ -102,8 +102,8 @@ Field names mirror the CLI flags (`--dry-run` → `dry_run`). Booleans default t
 | `semantics.lint`          | `path`, `generation`                                                                                        | `tet semantics lint`   |
 | `semantics.package-write` | `path`, `generation`, `no_manifest`                                                                         | `tet semantics package-write` |
 | `ingest`                  | `from` (path or list), `to` (`.tet.d`), `jobs`, `create` (no-op), `quiet`                                         | `tet ingest`           |
-| `publish`                 | `package`, `generation`, `parts`, `abort`, `dry_run`, `replace`, `quiet`                                    | `tet publish`          |
-| `compact`                 | `package`, `generation`, `parts`, `replace`, `quiet`                                                        | `tet compact`          |
+| `publish`                 | `package`, `generation`, `parts`, `abort`, `dry_run`, `replace`, `drop`, `quiet`                             | `tet publish`          |
+| `compact`                 | `package`, `generation`, `parts`, `replace`, `drop`, `quiet`                                                 | `tet compact`          |
 | `pack`                    | `from` (`.tet.d`), `to` (`.tet`), `generation`, `remove_package`, `quiet`                                   | `tet pack`             |
 | `gc`                      | `target`, `apply`, `protect_generation = [G, …]`, `quiet`                                                   | `tet gc`               |
 

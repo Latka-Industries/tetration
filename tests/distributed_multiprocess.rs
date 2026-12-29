@@ -167,3 +167,36 @@ fn multiprocess_tier_c_honors_group_by() {
         assert_eq!(mp.group_count, want.group_count, "{body}");
     }
 }
+
+#[test]
+fn multiprocess_arg_index_without_cells_is_null() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mp_arg.tet");
+    write_tiny_f32(&path);
+    let mmap = mmap_file_read(&path).unwrap();
+    let worker_bin = tet_bin();
+    for op_key in ["arg_min", "arg_max"] {
+        let doc = parse_query_json(&format!(
+            r#"{{"dataset":"a","filter":{{"gt":100}},"{op_key}":[]}}"#
+        ))
+        .unwrap();
+        validate_query(&doc).unwrap();
+        let mono = plan_query_with_tet_mmap_ex(&doc, None, &mmap, Some(0), None).unwrap();
+        let mp = execute_sharded_scalar_fold_multiprocess(MultiprocessFoldOpts {
+            tet_path: &path,
+            plan: mono.read_plan.as_ref().unwrap(),
+            doc: &doc,
+            op: doc.operation.as_ref().unwrap(),
+            n_shards: 3,
+            partition: ShardPartition::ContiguousRanges,
+            write: None,
+            worker_bin: &worker_bin,
+        })
+        .unwrap();
+        let want = mono.execution.unwrap();
+        assert_eq!(mp.operation_argmin_index, want.operation_argmin_index);
+        assert_eq!(mp.operation_argmax_index, want.operation_argmax_index);
+        let got = mp.operation_argmin_index.or(mp.operation_argmax_index);
+        assert_eq!(got, Some(None), "{op_key}");
+    }
+}

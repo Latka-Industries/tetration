@@ -179,8 +179,8 @@ fn push_execution_scalar_operation_stats(map: &mut Map<String, Value>, ex: &Quer
     opt_f64(map, "operation_nan_count", ex.operation_nan_count);
     opt_f64(map, "operation_inf_count", ex.operation_inf_count);
     opt_f64(map, "operation_null_count", ex.operation_null_count);
-    opt_u64(map, "operation_argmin_index", ex.operation_argmin_index);
-    opt_u64(map, "operation_argmax_index", ex.operation_argmax_index);
+    opt_json(map, "operation_argmin_index", ex.operation_argmin_index);
+    opt_json(map, "operation_argmax_index", ex.operation_argmax_index);
     opt_vec_f64(
         map,
         "operation_histogram_counts",
@@ -354,12 +354,12 @@ fn push_execution_reduced_qc_stats(map: &mut Map<String, Value>, ex: &QueryExecu
         "operation_reduced_null_count",
         ex.operation_reduced_null_count.as_ref(),
     );
-    opt_vec_u64(
+    opt_json(
         map,
         "operation_reduced_argmin",
         ex.operation_reduced_argmin.as_ref(),
     );
-    opt_vec_u64(
+    opt_json(
         map,
         "operation_reduced_argmax",
         ex.operation_reduced_argmax.as_ref(),
@@ -408,7 +408,14 @@ fn opt_vec_u64(map: &mut Map<String, Value>, key: &str, v: Option<&Vec<u64>>) {
     }
 }
 
-fn opt_vec_bool(map: &mut Map<String, Value>, key: &str, v: Option<&Vec<bool>>) {
+/// Keeps inner `None` values as JSON `null`.
+fn opt_json<T: Serialize>(map: &mut Map<String, Value>, key: &str, v: Option<T>) {
+    if let Some(v) = v {
+        map.insert(key.into(), json!(v));
+    }
+}
+
+fn opt_vec_bool(map: &mut Map<String, Value>, key: &str, v: Option<&Vec<Option<bool>>>) {
     if let Some(v) = v {
         map.insert(key.into(), json!(v));
     }

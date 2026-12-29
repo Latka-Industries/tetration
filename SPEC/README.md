@@ -155,6 +155,7 @@ example.tet.d/
 - Generation ids are monotonic `u64` and **MUST NEVER** be reused.
 - Publish builds `packed.tet` + `MANIFEST`, then atomically sets `CURRENT → G` (POSIX rename locally; CAS/conditional write on object stores).
 - Staging after pack is **not** required for sealed verify (decision **D**).
+- Publish **carries forward** the datasets of `CURRENT` (chunks and dataset metadata) into `G+1` unless the caller explicitly drops or replaces them. The result **MUST NOT** depend on whether already published staging parts remain.
 
 ### 2.3 Reader pin (normative)
 
@@ -172,6 +173,9 @@ Standalone `.tet` uses the layout-v1 reader contract unchanged.
 - Identical overlap → **allow** (idempotent retry).
 - New datasets in `G+1` → **OK**.
 - Dtype/shape change of an existing name → **reject** by default (opt-in replace flag; never mutate sealed `G`).
+- These rules apply between new parts and `CURRENT` as well as among new parts. Parts already applied in the lineage are skipped.
+- Replace rebuilds a dataset from the new parts only. Drop omits a `CURRENT` dataset from `G+1`.
+- `MANIFEST.lineage` (optional) records the base generation, applied parts, and claims. `PART_META.staging_nonce` (optional) distinguishes re-staged parts. Details: [carry-forward](../docs/writer_protocol_v2.md#carry-forward).
 
 ---
 
@@ -196,9 +200,13 @@ Standalone `.tet` uses the layout-v1 reader contract unchanged.
 **Reduction / transform keys (at most one):**  
 `sum`, `mean`, `min`, `max`, `count`, `var`, `std`, `product`, `norm_l1`, `norm_l2`, `all_finite`, `any_nan`, `any_inf`, `arg_min`, `arg_max`, `median`, `quantile`, `histogram`, `nan_count`, `inf_count`, `null_count`, `covariance`, `correlation`, `nan_mean`, `nan_std`, `transform`.
 
+**`correlation`:** every matrix entry that involves a constant variable, including its diagonal, is NaN (`null` in JSON).
+
 **`filter` keys (closed, AND):** `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_null`, `is_not_null`.
 
-**`window`:** object with closed fields `axis` (dimension name or index), `size` (positive integer), `mode` (`bins` | `rolling`), and optional `pad` (`none` | `0` | `nan` | `fill`; default `none`), `step` (positive integer; rolling only; default 1 when omitted), `align` (`start` | `end`; default `start`), `min_count` (1…`size`; default 1). Requires a reduction. **MUST NOT** combine with `group_by`, `transform`, covariance/correlation, or materialize-required ops. Empty reduction axes mean reduce only within each window along the windowed axis (other axes kept). `bins`: non-overlapping chunks of `size`; `align` `start` places a short remainder at the end, `end` at the start; with `pad` other than `none`, short bins are padded up to `size`. `rolling`: length-`size` advancing by `step`; with `pad` other than `none`, windows **MAY** overhang (`align` selects the overhang side); `align` `end` with `pad` `none` **MUST** be rejected; `step` present with `mode` `bins` **MUST** be rejected. `pad` `fill` **MUST** refuse when the dataset has no `_FillValue` / `missing_value` / `fill_value`; `pad` `nan` **MUST** refuse on integer dtypes. Windows with fewer than `min_count` real (non-pad) cells **MUST** finish as NaN (numeric reductions). Legacy `tumbling` / `sliding` **MUST** be rejected. Unknown `window.*` fields and unknown `pad` / `align` tokens **MUST** be rejected. Windowed tier-A/B folds **MUST** accept all wire dtypes (not only `f32`).
+**`window`:** object with closed fields `axis` (dimension name or index), `size` (positive integer), `mode` (`bins` | `rolling`), and optional `pad` (`none` | `0` | `nan` | `fill`; default `none`), `step` (positive integer; rolling only; default 1 when omitted), `align` (`start` | `end`; default `start`), `min_count` (1…`size`; default 1). Requires a reduction. **MUST NOT** combine with `group_by`, `transform`, covariance/correlation, or materialize-required ops. Empty reduction axes mean reduce only within each window along the windowed axis (other axes kept). `bins`: non-overlapping chunks of `size`; `align` `start` places a short remainder at the end, `end` at the start; with `pad` other than `none`, short bins are padded up to `size`. `rolling`: length-`size` advancing by `step`; with `pad` other than `none`, windows **MAY** overhang (`align` selects the overhang side); `align` `end` with `pad` `none` **MUST** be rejected; `step` present with `mode` `bins` **MUST** be rejected. `pad` `fill` **MUST** refuse when the dataset has no `_FillValue` / `missing_value` / `fill_value`; `pad` `nan` **MUST** refuse on integer dtypes. Windows with fewer than `min_count` real (non-pad) cells **MUST** finish as NaN (numeric reductions) or as JSON `null` (`all_finite`, `any_nan`, `any_inf`, `arg_min`, `arg_max`). Legacy `tumbling` / `sliding` **MUST** be rejected. Unknown `window.*` fields and unknown `pad` / `align` tokens **MUST** be rejected. Windowed tier-A/B folds **MUST** accept all wire dtypes (not only `f32`).
+
+**`arg_min` / `arg_max`:** when no cells remain for a scalar, per-axis, `group_by`, or window result, that result **MUST** be JSON `null`. A scalar result keeps its response key with the value `null`; the key is omitted only when the operation did not produce that result. NaN cells count as remaining cells.
 
 **`group_by`:** either (1) an array of dimension names or decimal indices (one group per axis index; 0.4.2), or (2) an object `{ "by": "labels", "axes": [...] }` that collapses repeated footer coordinate labels into one group per distinct value (0.6.2). Requires a reduction. Together with the reduction axes, group axes **MUST** partition rank. Missing coords for the labels form **MUST** fail closed (no silent fall-through to index grouping). Unknown `group_by.*` fields and unknown `by` tokens **MUST** be rejected. **MUST NOT** combine with `window`, `transform`, covariance, or correlation.
 

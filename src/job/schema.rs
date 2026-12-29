@@ -336,6 +336,8 @@ pub struct PublishStep {
     #[serde(default)]
     pub replace: Vec<String>,
     #[serde(default)]
+    pub drop: Vec<String>,
+    #[serde(default)]
     pub quiet: bool,
 }
 
@@ -350,6 +352,8 @@ pub struct CompactStep {
     pub parts: Option<Vec<String>>,
     #[serde(default)]
     pub replace: Vec<String>,
+    #[serde(default)]
+    pub drop: Vec<String>,
     #[serde(default)]
     pub quiet: bool,
 }

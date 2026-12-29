@@ -1,23 +1,28 @@
 //! Stage parts and publish one generation through a [`PackageStore`](super::PackageStore).
 //!
 //! Same roles as local `tet ingest` / `tet publish`: N writers PUT immutable parts, one
-//! committer merges them and flips `CURRENT` with a conditional put (THI-471). A rejected
+//! committer merges them onto the current generation and flips `CURRENT` with a conditional put (THI-471). A rejected
 //! CAS leaves the previous `CURRENT` and its `packed.tet` untouched. Readers who already
 //! pinned that generation keep its object key.
 //!
 //! Cross-host election: exclusive `publishing/<G>` claim with heartbeat; a second host that
 //! loses the claim does not write `CURRENT`. Stale takeover requires [`PublishOptions::force`].
 
+use std::borrow::Cow;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
-use crate::catalog::append::merge_labeled_tet_files;
 use crate::catalog::package::{self, GenerationManifest, PACKAGE_PROTOCOL_VERSION};
-use crate::catalog::shard::{ClaimOverlap, PartMeta, overlapping_dataset_bytes_match};
+use crate::catalog::publish_plan::{
+    BaseGeneration, ConsumedPart, PublishPlan, StagedPart, StampedPartMeta, part_identity,
+    plan_publish, require_parts,
+};
+use crate::catalog::shard::{PartMeta, PublishPartsOptions, PublishValidation};
 use crate::catalog::{CatalogError, DatasetClaim, read_tet_summary_v1};
 
+use super::pin::{packed_tet_key, read_generation_manifest};
 use super::publish_lock::{self, PublishOptions};
 use super::{PackageStore, ReadAt, WritePart};
 
@@ -68,19 +73,20 @@ pub fn stage_part(
         part_sha256: sha256_hex(tet_bytes),
         claims,
     };
-    let meta_bytes = serde_json::to_vec_pretty(&meta)
+    let meta_bytes = serde_json::to_vec_pretty(&StampedPartMeta::new(&meta))
         .map_err(|e| CatalogError::InvalidPackageProtocol(e.to_string()))?;
     store.write_part(&format!("{session}/PART_META.json"), &meta_bytes)?;
     Ok(meta)
 }
 
-/// Merge `part_ids` into `generations/<G>/` without flipping `CURRENT`.
+/// Merge `part_ids` onto `CURRENT` into `generations/<G>/` without flipping `CURRENT`.
 ///
 /// Uses default [`PublishOptions`] (no force takeover).
 ///
 /// # Errors
 ///
-/// Missing parts, claim overlap, publish lock held, merge failure, or store I/O.
+/// Missing parts, claim overlap, schema or metadata conflict, publish lock held, merge failure,
+/// or store I/O.
 pub fn seal_staged_generation(
     store: &impl PackageStore,
     generation: u64,
@@ -93,75 +99,67 @@ pub fn seal_staged_generation(
 ///
 /// # Errors
 ///
-/// Missing parts, claim overlap, publish lock held, merge failure, or store I/O.
+/// Same as [`seal_staged_generation`].
 pub fn seal_staged_generation_with_options(
     store: &impl PackageStore,
     generation: u64,
     part_ids: &[String],
     options: &PublishOptions,
 ) -> Result<GenerationManifest, CatalogError> {
-    if part_ids.is_empty() {
-        return Err(CatalogError::Package(
-            "publish requires a frozen part-id list",
-        ));
-    }
-    let staged = list_staged(store)?;
-    let mut frozen = Vec::with_capacity(part_ids.len());
-    for id in part_ids {
-        let Some(meta) = staged.iter().find(|m| m.part_id == *id).cloned() else {
-            return Err(CatalogError::Package("frozen part id not found in staging"));
-        };
-        let part_key = part_object_key(&meta);
-        let bytes = store.read_all(&part_key)?;
-        if bytes.len() as u64 != meta.part_byte_len || sha256_hex(&bytes) != meta.part_sha256 {
-            return Err(CatalogError::Package("staged part hash mismatch"));
-        }
-        frozen.push((PathBuf::from(&part_key), meta, bytes));
-    }
-    // Reject differing-byte overlaps; identical part_sha256 / chunk bytes are OK (THI-528).
-    for i in 0..frozen.len() {
-        for j in (i + 1)..frozen.len() {
-            for ca in &frozen[i].1.claims {
-                for cb in &frozen[j].1.claims {
-                    if !ca.overlaps(cb) {
-                        continue;
-                    }
-                    let identical = if frozen[i].1.part_sha256 == frozen[j].1.part_sha256
-                        && !frozen[i].1.part_sha256.is_empty()
-                    {
-                        true
-                    } else {
-                        overlapping_dataset_bytes_match(&frozen[i].2, &frozen[j].2, &ca.name)?
-                    };
-                    if !identical {
-                        return Err(CatalogError::ClaimOverlap(ClaimOverlap {
-                            part_a: frozen[i].1.part_id.clone(),
-                            part_b: frozen[j].1.part_id.clone(),
-                            dataset: ca.name.clone(),
-                            ranges_a: ca.ranges_display(),
-                            ranges_b: cb.ranges_display(),
-                        }));
-                    }
-                }
-            }
-        }
-    }
+    seal_staged_generation_with_dataset_options(
+        store,
+        generation,
+        part_ids,
+        options,
+        &PublishPartsOptions::default(),
+    )
+}
 
-    let tmp = TempDir::new(generation)?;
-    let mut part_paths = Vec::with_capacity(frozen.len());
-    for (i, (_, _, bytes)) in frozen.iter().enumerate() {
-        let path = tmp.0.join(format!("part-{i}.tet"));
-        fs::write(&path, bytes)?;
-        part_paths.push(path);
-    }
-    let refs: Vec<&Path> = part_paths.iter().map(PathBuf::as_path).collect();
-    let packed_path = tmp.0.join("packed.tet");
-    merge_labeled_tet_files(&packed_path, &refs, part_ids)?;
-    let embedded = crate::catalog::embed_indexes_in_tet(&packed_path, generation)?;
-    let packed = fs::read(&packed_path)?;
-
+/// [`seal_staged_generation_with_options`] that can also replace or drop datasets.
+///
+/// The generation carries forward the datasets of the `CURRENT` read under the claim. Pass
+/// [`PublishLineage::base_generation`](crate::catalog::PublishLineage::base_generation) as
+/// `expected_current` when flipping `CURRENT`.
+///
+/// # Errors
+///
+/// Same as [`seal_staged_generation`], plus invalid drop requests.
+pub fn seal_staged_generation_with_dataset_options(
+    store: &impl PackageStore,
+    generation: u64,
+    part_ids: &[String],
+    options: &PublishOptions,
+    datasets: &PublishPartsOptions,
+) -> Result<GenerationManifest, CatalogError> {
+    let inputs = load_inputs(store, part_ids, datasets)?;
     publish_lock::begin_publish_store(store, generation, options)?;
     let lock = publish_lock::publishing_lock_key(generation);
+    let result = seal_claimed(store, generation, part_ids, &inputs, datasets, &lock);
+    if result.is_err() {
+        let _ = store.remove_prefix(&lock);
+    }
+    result
+}
+
+fn seal_claimed(
+    store: &impl PackageStore,
+    generation: u64,
+    part_ids: &[String],
+    inputs: &Inputs,
+    datasets: &PublishPartsOptions,
+    lock: &str,
+) -> Result<GenerationManifest, CatalogError> {
+    let selected = inputs.selected();
+    let plan = inputs.plan(store, &selected, datasets)?;
+    let tmp = TempDir::new(generation)?;
+    let packed_path = tmp.0.join("packed.tet");
+    plan.build(&packed_path, &selected)?;
+    let embedded = crate::catalog::embed_indexes_in_tet(&packed_path, generation)?;
+    let packed = fs::read(&packed_path)?;
+    if store.current_generation()? != plan.lineage.base_generation {
+        return Err(CatalogError::InvalidCurrent);
+    }
+
     let manifest = GenerationManifest {
         generation,
         protocol_version: PACKAGE_PROTOCOL_VERSION,
@@ -174,6 +172,7 @@ pub fn seal_staged_generation_with_options(
         secondary_indexes_sha256: embedded.secondary_index.sha256.clone(),
         semantics: None,
         semantics_sha256: None,
+        lineage: Some(plan.lineage),
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| CatalogError::InvalidPackageProtocol(e.to_string()))?;
@@ -192,17 +191,15 @@ pub fn seal_staged_generation_with_options(
     let _ = publish_lock::touch_publish_heartbeat(store, generation);
     let _ = store.remove_object(&publish_lock::heartbeat_key(generation));
     let dest = format!("generations/{}", package::format_generation_id(generation));
-    if let Err(err) = store.rename_prefix(&lock, &dest) {
-        let _ = store.remove_prefix(&lock);
-        return Err(err);
-    }
-    let _ = tmp;
+    store.rename_prefix(lock, &dest)?;
     Ok(manifest)
 }
 
-/// Seal `part_ids` into generation `G` and CAS-publish `CURRENT`.
+/// Seal `part_ids` onto `CURRENT` as generation `G` and CAS-publish `CURRENT`.
 ///
-/// On [`CatalogError::InvalidCurrent`] the previous generation's `packed.tet` is left as it was.
+/// Follows the same carry-forward and conflict rules as [`crate::catalog::publish_parts`].
+/// The CAS expects the generation the build was based on. On [`CatalogError::InvalidCurrent`]
+/// the previous generation's `packed.tet` is left as it was.
 ///
 /// # Errors
 ///
@@ -226,15 +223,140 @@ pub fn publish_staged_parts_with_options(
     part_ids: &[String],
     options: &PublishOptions,
 ) -> Result<GenerationManifest, CatalogError> {
-    let manifest = seal_staged_generation_with_options(store, generation, part_ids, options)?;
-    let expected = store.current_generation()?;
+    publish_staged_parts_with_dataset_options(
+        store,
+        generation,
+        part_ids,
+        options,
+        &PublishPartsOptions::default(),
+    )
+}
+
+/// [`publish_staged_parts_with_options`] that can also replace or drop datasets.
+///
+/// `part_ids` may be empty when [`PublishPartsOptions::drop`] is not.
+///
+/// # Errors
+///
+/// Same as [`seal_staged_generation_with_dataset_options`], plus a lost conditional put.
+pub fn publish_staged_parts_with_dataset_options(
+    store: &impl PackageStore,
+    generation: u64,
+    part_ids: &[String],
+    options: &PublishOptions,
+    datasets: &PublishPartsOptions,
+) -> Result<GenerationManifest, CatalogError> {
+    let manifest = seal_staged_generation_with_dataset_options(
+        store, generation, part_ids, options, datasets,
+    )?;
+    let expected = manifest.lineage.as_ref().and_then(|l| l.base_generation);
     store.publish_generation(generation, expected)?;
     Ok(manifest)
 }
 
-fn list_staged(store: &impl ReadAt) -> Result<Vec<PartMeta>, CatalogError> {
+/// Run the checks of [`publish_staged_parts_with_dataset_options`] without claiming,
+/// sealing, or flipping `CURRENT`.
+///
+/// # Errors
+///
+/// Missing parts, claim overlap, schema or metadata conflict, invalid drop requests, or
+/// store I/O.
+pub fn dry_run_publish_staged_parts(
+    store: &impl PackageStore,
+    generation: u64,
+    part_ids: &[String],
+    datasets: &PublishPartsOptions,
+) -> Result<PublishValidation, CatalogError> {
+    let inputs = load_inputs(store, part_ids, datasets)?;
+    inputs.plan(store, &inputs.selected(), datasets)?;
+    Ok(PublishValidation {
+        generation,
+        part_ids: part_ids.to_vec(),
+    })
+}
+
+struct Listed {
+    meta: PartMeta,
+    identity: ConsumedPart,
+}
+
+/// Verified selected parts plus the listing of all staged parts.
+struct Inputs {
+    staged: Vec<Listed>,
+    selected: Vec<(usize, Vec<u8>)>,
+}
+
+impl Inputs {
+    fn selected(&self) -> Vec<StagedPart<'_>> {
+        self.selected
+            .iter()
+            .map(|(i, bytes)| StagedPart {
+                meta: &self.staged[*i].meta,
+                identity: self.staged[*i].identity.clone(),
+                load: Box::new(move || Ok(Cow::Borrowed(bytes.as_slice()))),
+            })
+            .collect()
+    }
+
+    fn plan(
+        &self,
+        store: &impl PackageStore,
+        selected: &[StagedPart<'_>],
+        datasets: &PublishPartsOptions,
+    ) -> Result<PublishPlan, CatalogError> {
+        let Some(generation) = store.current_generation()? else {
+            return plan_publish(None, selected, &[], datasets);
+        };
+        let key = packed_tet_key(generation);
+        if store.object_meta(&key)?.is_none() {
+            return Err(CatalogError::GenerationNotSealed(generation));
+        }
+        let base = BaseGeneration {
+            generation,
+            manifest: read_generation_manifest(store, generation)?,
+            bytes: store.read_all(&key)?,
+        };
+        let staged: Vec<StagedPart<'_>> = self
+            .staged
+            .iter()
+            .map(|listed| StagedPart {
+                meta: &listed.meta,
+                identity: listed.identity.clone(),
+                load: Box::new(move || load_verified(store, &listed.meta).map(Cow::Owned)),
+            })
+            .collect();
+        plan_publish(Some(base), selected, &staged, datasets)
+    }
+}
+
+fn load_verified(store: &impl ReadAt, meta: &PartMeta) -> Result<Vec<u8>, CatalogError> {
+    let bytes = store.read_all(&part_object_key(meta))?;
+    if bytes.len() as u64 != meta.part_byte_len || sha256_hex(&bytes) != meta.part_sha256 {
+        return Err(CatalogError::Package("staged part hash mismatch"));
+    }
+    Ok(bytes)
+}
+
+fn load_inputs(
+    store: &impl ReadAt,
+    part_ids: &[String],
+    datasets: &PublishPartsOptions,
+) -> Result<Inputs, CatalogError> {
+    require_parts(part_ids, datasets)?;
+    let staged = list_staged(store)?;
+    let mut selected = Vec::with_capacity(part_ids.len());
+    for id in part_ids {
+        let Some(i) = staged.iter().position(|l| l.meta.part_id == *id) else {
+            return Err(CatalogError::Package("frozen part id not found in staging"));
+        };
+        selected.push((i, load_verified(store, &staged[i].meta)?));
+    }
+    Ok(Inputs { staged, selected })
+}
+
+fn list_staged(store: &impl ReadAt) -> Result<Vec<Listed>, CatalogError> {
     let keys = store.list_prefix("staging/")?;
-    let mut out = Vec::new();
+    let mut out: Vec<Listed> = Vec::new();
     for key in keys {
         if !key.ends_with("/PART_META.json") {
             continue;
@@ -245,10 +367,11 @@ fn list_staged(store: &impl ReadAt) -> Result<Vec<PartMeta>, CatalogError> {
         if !meta.sealed {
             continue;
         }
-        if out.iter().any(|m: &PartMeta| m.part_id == meta.part_id) {
+        if out.iter().any(|l| l.meta.part_id == meta.part_id) {
             return Err(CatalogError::Package("duplicate staged part id"));
         }
-        out.push(meta);
+        let identity = part_identity(&meta, &bytes);
+        out.push(Listed { meta, identity });
     }
     Ok(out)
 }

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::CatalogError;
+use super::publish_plan::PublishLineage;
 use super::session::TetFile;
 use super::store::{LocalStore, PublishGeneration};
 use crate::utils::fs_device;
@@ -112,6 +113,10 @@ pub struct GenerationManifest {
     /// Hex SHA-256 of `SEMANTICS.json`. Set only when [`Self::semantics`] is `"present"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantics_sha256: Option<String>,
+    /// Base generation, applied parts, and claims used by the next publish.
+    /// Absent on generations sealed before carry-forward publish or by [`TetPackage::seal_generation`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineage: Option<PublishLineage>,
 }
 
 /// Options for [`TetPackage::pack_generation_with`] (decision I — `tet pack`).
@@ -402,27 +407,32 @@ impl TetPackage {
         packed_tet: &Path,
         part_ids: Vec<String>,
     ) -> Result<(), CatalogError> {
-        self.stage_generation(generation, packed_tet, part_ids, false)?;
+        self.stage_generation(generation, packed_tet, part_ids, false, None)?;
         self.set_current(generation)
     }
 
     /// Take the publish lock for `generation`, let `build` write the image inside the lock
-    /// directory, then seal it. On error the lock and its contents are removed.
+    /// directory, then seal it. `CURRENT` moves only if it still names the base generation
+    /// that `build` used. On error the lock and its contents are removed.
     pub(crate) fn publish_locked(
         &self,
         generation: u64,
         part_ids: Vec<String>,
-        build: impl FnOnce(&Path) -> Result<(), CatalogError>,
+        build: impl FnOnce(&Path) -> Result<PublishLineage, CatalogError>,
     ) -> Result<(), CatalogError> {
         let mut lock = PublishLockGuard {
             dir: Some(self.begin_publish(generation)?),
         };
         let scratch = self.publishing_scratch(generation).join(MERGE_SCRATCH_FILE);
-        build(&scratch)?;
-        self.stage_generation(generation, &scratch, part_ids, true)?;
+        let lineage = build(&scratch)?;
+        let base = lineage.base_generation;
+        if self.current()? != base {
+            return Err(CatalogError::InvalidCurrent);
+        }
+        self.stage_generation(generation, &scratch, part_ids, true, Some(lineage))?;
         // The directory now lives under generations/; the lock path is no longer ours.
         lock.dir = None;
-        self.set_current(generation)
+        self.store.publish_generation(generation, base)
     }
 
     /// Assemble `generations/<G>/` from the lock directory without flipping `CURRENT`.
@@ -432,6 +442,7 @@ impl TetPackage {
         packed_tet: &Path,
         part_ids: Vec<String>,
         consume_source: bool,
+        lineage: Option<PublishLineage>,
     ) -> Result<(), CatalogError> {
         let lock_dir = self.publishing_scratch(generation);
         if !lock_dir.is_dir() {
@@ -469,6 +480,7 @@ impl TetPackage {
             secondary_indexes_sha256: embedded.secondary_index.sha256.clone(),
             semantics: None,
             semantics_sha256: None,
+            lineage,
         };
 
         write_json_atomic(&lock_dir.join(MANIFEST_FILE), &manifest)?;

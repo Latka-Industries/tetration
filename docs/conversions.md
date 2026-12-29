@@ -134,7 +134,8 @@ Readers mmap the sealed output; convert is **single-writer**, not read-while-wri
 | Topic | Detail |
 | ----- | ------ |
 | **Output** | New or **empty** directory; creates nested groups for slash-separated names |
-| **Payloads** | Copies stored chunk bytes (**raw** or **zstd**); no recompression |
+| **Payloads** | Copies full chunks as stored (**raw** or **zstd**) |
+| **Edge chunks** | When `chunk_shape` does not divide `shape`, partial edge chunks are padded with the fill value (`0`) to the full `chunk_shape`, as Zarr requires. Padded zstd chunks are decompressed and recompressed. A `chunk_shape` axis longer than the array is trimmed to the array length |
 | **Dtypes** | All v1 wire tags (`f32` … `u64`, `f16`) |
 | **Metadata** | Footer dataset attrs merged into Zarr `attributes` + `tetration_dtype` stamp |
 | **Limit** | Per-dataset chunks must be **all raw or all zstd** — mixed codecs error |
@@ -147,6 +148,7 @@ Readers mmap the sealed output; convert is **single-writer**, not read-while-wri
 | **Payloads** | Densifies decoded tiles into one contiguous array per dataset (chunk grid preserved when writing) |
 | **Dtypes** | `f32`/`f64`/`i16`/`u16`/`i32`/`u32`/`i64`/`u64`/`u8` — **not** `f16` |
 | **Metadata** | Basic string attrs (`units`, `long_name`, `standard_name`, …); `dim_names` as a comma-joined attr when present; typed CF packing attrs (`scale_factor`, `_FillValue`, …) are **not** rewritten |
+| **String encoding** | Every attr, including `tetration_export` and `tetration_dtype`, is a scalar variable-length UTF-8 string stored in full. `tet convert` reads them back as footer attrs; the joined `dim_names` returns as an attr and is dropped above the 1024-byte attr limit. A value containing a NUL character fails the export |
 
 ### Export: `.tet` → NetCDF-4 (feature `tetration-netcdf`, default)
 

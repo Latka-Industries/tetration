@@ -12,7 +12,7 @@ use crate::query::types::{
     QueryResponse, ReadPlan,
 };
 
-use super::format_num::{fmt_f64, missing_field};
+use super::format_num::{fmt_f64, fmt_nullable, missing_field};
 use super::quiet;
 
 const PREVIEW_TABLE_MAX: usize = 16;
@@ -292,14 +292,14 @@ fn push_operation_table(
         }
         write_kv_section(out, "result", &rows);
     } else {
-        let values = partial_f64_values(op, ex)?;
+        let values = partial_cells(op, ex)?;
         let title = if let Some(shape) = ex.operation_reduced_shape.as_ref() {
             format!("result (reduced_shape={})", quiet::fmt_shape(shape))
         } else {
             "result".to_string()
         };
         let _ = writeln!(out, "{}", pretty::section_title(&format!("{title}:")));
-        write_indexed_f64_table(out, &values);
+        write_indexed_table(out, values);
         if include_elements && let Some(n) = ex.operation_element_count {
             write_kv_section(
                 out,
@@ -310,6 +310,29 @@ fn push_operation_table(
     }
     push_preview_table(out, ex, shape);
     Ok(())
+}
+
+/// Display text for each cell of a partial reduction.
+fn partial_cells(op: &Operation, ex: &QueryExecutionPreview) -> Result<Vec<String>, String> {
+    match op {
+        Operation::AllFinite { .. } => nullable_cells(ex.operation_reduced_all_finite.as_ref()),
+        Operation::AnyNan { .. } => nullable_cells(ex.operation_reduced_any_nan.as_ref()),
+        Operation::AnyInf { .. } => nullable_cells(ex.operation_reduced_any_inf.as_ref()),
+        Operation::ArgMin { .. } => nullable_cells(ex.operation_reduced_argmin.as_ref()),
+        Operation::ArgMax { .. } => nullable_cells(ex.operation_reduced_argmax.as_ref()),
+        _ => Ok(partial_f64_values(op, ex)?
+            .into_iter()
+            .map(fmt_f64)
+            .collect()),
+    }
+}
+
+fn nullable_cells<T: Copy + ToString>(
+    values: Option<&Vec<Option<T>>>,
+) -> Result<Vec<String>, String> {
+    values
+        .map(|v| v.iter().copied().map(fmt_nullable).collect())
+        .ok_or_else(|| missing_field("operation_reduced_*"))
 }
 
 fn partial_f64_values(op: &Operation, ex: &QueryExecutionPreview) -> Result<Vec<f64>, String> {
@@ -332,16 +355,12 @@ fn partial_f64_values(op: &Operation, ex: &QueryExecutionPreview) -> Result<Vec<
         Operation::Median { .. } => ex.operation_reduced_median.as_ref(),
         Operation::Quantile { .. } => ex.operation_reduced_quantile.as_ref(),
         Operation::Histogram { .. } => ex.operation_reduced_histogram_counts.as_ref(),
-        Operation::AllFinite { .. } | Operation::AnyNan { .. } | Operation::AnyInf { .. } => {
-            return Err(
-                "table format: boolean partial reductions use --format quiet or stats".into(),
-            );
-        }
-        Operation::ArgMin { .. } => {
-            return Err("table format: arg_min partial values use --format quiet or stats".into());
-        }
-        Operation::ArgMax { .. } => {
-            return Err("table format: arg_max partial values use --format quiet or stats".into());
+        Operation::AllFinite { .. }
+        | Operation::AnyNan { .. }
+        | Operation::AnyInf { .. }
+        | Operation::ArgMin { .. }
+        | Operation::ArgMax { .. } => {
+            unreachable!("partial_cells renders boolean and index reductions itself")
         }
         Operation::Covariance { .. }
         | Operation::Correlation { .. }
@@ -355,10 +374,14 @@ fn partial_f64_values(op: &Operation, ex: &QueryExecutionPreview) -> Result<Vec<
 }
 
 fn write_indexed_f64_table(out: &mut String, values: &[f64]) {
+    write_indexed_table(out, values.iter().map(|v| fmt_f64(*v)).collect());
+}
+
+fn write_indexed_table(out: &mut String, values: Vec<String>) {
     let rows: Vec<Vec<String>> = values
-        .iter()
+        .into_iter()
         .enumerate()
-        .map(|(i, v)| vec![i.to_string(), fmt_f64(*v)])
+        .map(|(i, v)| vec![i.to_string(), v])
         .collect();
     out.push_str(&pretty::render_table(&["#", "value"], &rows));
     out.push('\n');
