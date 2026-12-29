@@ -44,7 +44,7 @@ The script uploads the working tree, including uncommitted edits, and compiles t
 
 ### Multi-GPU
 
-`cuda_multi_reductions_match_reference` in `src/tests/reduction_matrix_gpu_multi.rs` needs at least two NVIDIA GPUs and fails with fewer. It runs `sum`, `mean`, `min`, `max`, and `count` through `cuda:multi` for `f32` and `f16`, covering uneven, sliced, strided, and compressed chunks, NaN, infinity, and overflow on one or both shards, fewer chunks than GPUs, large inputs, and concurrent queries. For each case it checks that every GPU reduced exactly its share of the elements.
+`cuda_multi_reductions_match_reference` in `src/tests/reduction_matrix_gpu_multi.rs` needs at least two NVIDIA GPUs and fails with fewer. It runs `sum`, `mean`, `min`, and `max` through `cuda:multi` for `f32` and `f16`, covering uneven, sliced, strided, and compressed chunks, NaN, infinity, and overflow on one or both shards, fewer chunks than GPUs, large inputs, and concurrent queries. For each case it checks that every GPU reduced exactly its share of the elements.
 
 ```bash
 mise cuda-modal-multi  # two T4s, or: uv run scripts/modal_cuda_test.py --multi
@@ -64,6 +64,8 @@ cargo test --lib --features tetration-rocm rocm_reductions -- --ignored
 ```
 
 ## Routing
+
+Only `sum`, `mean`, `min`, and `max` have GPU kernels. Other ops, including `count`, `var`, and `std`, run on the CPU with `gpu_unsupported_op`.
 
 `query/device.rs` resolves `ExecutionDeviceHint` → `DeviceRoute`, checks backend availability, and decides host materialize vs streaming based on `GPU_HOST_MATERIALIZE_RAM_FRACTION`.
 

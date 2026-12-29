@@ -401,12 +401,6 @@ pub(crate) fn reduce_f32_scalar(
         return Ok(out);
     }
     match kind {
-        ReductionKind::Var | ReductionKind::Std => {
-            let var = super::host_f32_population_variance(host);
-            out.var_scalar = Some(var);
-            out.std_scalar = matches!(kind, ReductionKind::Std).then(|| var.sqrt());
-        }
-        ReductionKind::Count => with_device(device_index, |_| Ok(()))?,
         ReductionKind::Sum | ReductionKind::Mean => {
             let sum = with_device(device_index, |d| d.reduce(d.sum, host))?;
             out.sum_scalar = Some(sum);

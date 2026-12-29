@@ -251,18 +251,12 @@ fn gpu_scalar_route(
     }
 }
 
-/// Tier-A/B scalar ops implemented on GPU for dense `f32` (population var/std).
+/// Scalar ops with GPU kernels. `count`, `var`, and `std` run on the CPU.
 #[must_use]
 pub(crate) fn gpu_supports_scalar_kind(kind: ReductionKind) -> bool {
     matches!(
         kind,
-        ReductionKind::Sum
-            | ReductionKind::Mean
-            | ReductionKind::Min
-            | ReductionKind::Max
-            | ReductionKind::Count
-            | ReductionKind::Var
-            | ReductionKind::Std
+        ReductionKind::Sum | ReductionKind::Mean | ReductionKind::Min | ReductionKind::Max
     )
 }
 

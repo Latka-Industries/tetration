@@ -31,14 +31,11 @@ mod multi;
 #[cfg(feature = "tetration-gpu")]
 static HARDWARE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-const GPU_OPS: [(K, &str); 7] = [
+const GPU_OPS: [(K, &str); 4] = [
     (K::Sum, "sum"),
     (K::Mean, "mean"),
     (K::Min, "min"),
     (K::Max, "max"),
-    (K::Count, "count"),
-    (K::Var, "var"),
-    (K::Std, "std"),
 ];
 
 fn fixture(dt: D, shape: &[usize], chunk: &[usize], vals: &[f64]) -> Fixture {
@@ -95,7 +92,7 @@ fn gpu_falls_back_to_cpu_without_a_device() {
         devices.extend([DEVICE, DEVICE_MULTI]);
     }
     for device in devices {
-        for op in ["sum", "count", "var"] {
+        for op in ["sum", "min", "max"] {
             let ex = query(&fx, op, device);
             assert_eq!(ex.device_used, Some("cpu"), "{device} {op}");
             assert_eq!(
@@ -153,8 +150,9 @@ fn check(fx: &Fixture, label: &str) {
                 same(&got, &expected, 1e-5),
                 "{ctx}: {got:?} != {expected:?}"
             );
-            // GPU folds return promoted f16 previews as f32.
-            assert!(same(&preview(D::F32, &out), &head(&fx.vals), 0.0), "{ctx}");
+            // Only the public entry point restores f16 previews.
+            let dt = if path == "dense" { fx.dt } else { D::F32 };
+            assert!(same(&preview(dt, &out), &head(&fx.vals), 0.0), "{ctx}");
         }
     }
 }
@@ -218,6 +216,24 @@ fn reductions_match_reference() {
             assert_eq!(ex.device_fallback_reason, None);
             assert_eq!(ex.device_gpu_reduce, Some(true));
             assert_eq!(ex.operation_sum, query(&fx, "sum", "cpu").operation_sum);
+        }
+    }
+}
+
+/// Ops without a GPU kernel take the CPU path and say so.
+#[test]
+fn gpu_host_only_ops_run_on_cpu() {
+    let fx = fixture(D::F32, &[4], &[2], &[1.0, 2.0, 3.0, 4.0]);
+    for device in [DEVICE, DEVICE_MULTI, "auto"] {
+        for op in ["count", "var", "std"] {
+            let ex = query(&fx, op, device);
+            assert_eq!(ex.device_used, Some("cpu"), "{device} {op}");
+            assert_eq!(
+                ex.device_fallback_reason.as_deref(),
+                Some("gpu_unsupported_op"),
+                "{device} {op}"
+            );
+            assert_eq!(ex.device_gpu_reduce, Some(false));
         }
     }
 }
