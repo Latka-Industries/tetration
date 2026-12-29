@@ -295,6 +295,7 @@ fn schema_change_with_replace_publishes_g_plus_one() {
     seal_shaped(&pkg, "s1", "p1", "temp", &[4], &[2], &[1.0, 2.0, 3.0, 4.0]);
     let opts = PublishPartsOptions {
         replace: vec!["temp".into()],
+        ..PublishPartsOptions::default()
     };
     let manifest = publish_parts_with_options(&pkg, 2, &["p1".into()], &opts).unwrap();
     assert_eq!(manifest.generation, 2);
@@ -395,6 +396,7 @@ fn concurrent_publishers_seal_only_the_winners_data() {
     for part in parts {
         seal_named(&pkg, part, part, part, &[1.0, 2.0]);
     }
+    let mut expected: Vec<String> = Vec::new();
     for generation in 1..=5 {
         let barrier = std::sync::Barrier::new(parts.len());
         let results: Vec<_> = std::thread::scope(|scope| {
@@ -423,7 +425,12 @@ fn concurrent_publishers_seal_only_the_winners_data() {
         let manifest = pkg.read_manifest(generation).unwrap();
         assert_eq!(manifest, winners[0]);
         let summary = pkg.open_generation(generation).unwrap().summary().unwrap();
-        assert_eq!(summary.datasets[0].name, manifest.part_ids[0]);
+        // Earlier winners carry forward; the new winner is appended once.
+        if !expected.contains(&manifest.part_ids[0]) {
+            expected.push(manifest.part_ids[0].clone());
+        }
+        let names: Vec<&String> = summary.datasets.iter().map(|d| &d.name).collect();
+        assert_eq!(names, expected.iter().collect::<Vec<_>>());
         assert!(dir_names(&pkg.publishing_dir()).is_empty());
     }
 }

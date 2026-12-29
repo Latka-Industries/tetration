@@ -18,6 +18,7 @@ mod merge_metadata;
 pub mod metadata;
 pub mod package;
 pub mod package_semantics;
+mod publish_plan;
 pub(crate) mod secondary_index;
 pub mod semantics;
 pub mod session;
@@ -73,6 +74,7 @@ pub use package_semantics::{
     SEMANTICS_PRESENT, decode_package_semantics, encode_package_semantics, read_package_semantics,
     write_package_semantics, write_package_semantics_from_packed,
 };
+pub use publish_plan::{ConsumedPart, PublishLineage, PublishedClaim};
 pub use secondary_index::{
     COORD_LABEL_POSTINGS_KIND, CoordLabelPosting, GenerationSecondaryIndex, PreparedSecondaryIndex,
     SECONDARY_INDEX_FILE, SECONDARY_INDEX_OMITTED, SECONDARY_INDEX_PRESENT,
@@ -113,13 +115,14 @@ pub use store::{
     ObjectMeta, PackageStore, ParsedTetUri, PinnedPackedTet, PruneOptions, PruneRefusal,
     PruneRefuseReason, PruneReport, PruneTarget, PublishGeneration, PublishOptions, ReadAt,
     S3PackageLocation, TetOpenTarget, TetUriError, WritePart, assemble_object_from_ranges,
-    begin_publish_store, fetch_ranges, heartbeat_key, merge_byte_ranges, package_semantics_key,
-    packed_tet_key, parse_s3_package_uri, parse_tet_uri, pin_packed_tet, plan_catalog_fetch,
-    prune_store, publish_lock_exists, publish_lock_is_stale, publish_staged_parts,
+    begin_publish_store, dry_run_publish_staged_parts, fetch_ranges, heartbeat_key,
+    merge_byte_ranges, package_semantics_key, packed_tet_key, parse_s3_package_uri, parse_tet_uri,
+    pin_packed_tet, plan_catalog_fetch, prune_store, publish_lock_exists, publish_lock_is_stale,
+    publish_staged_parts, publish_staged_parts_with_dataset_options,
     publish_staged_parts_with_options, publishing_lock_key, quarantine_publish_lock,
     read_superblock_at, read_tet_summary_at_store, seal_staged_generation,
-    seal_staged_generation_with_options, secondary_index_key, stage_part, touch_publish_heartbeat,
-    zone_maps_key,
+    seal_staged_generation_with_dataset_options, seal_staged_generation_with_options,
+    secondary_index_key, stage_part, touch_publish_heartbeat, zone_maps_key,
 };
 #[cfg(feature = "tetration-s3")]
 pub use store::{OpenedS3Package, S3Config, S3OpenError, S3Store, open_s3_package};

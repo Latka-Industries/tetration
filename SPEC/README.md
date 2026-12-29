@@ -155,6 +155,7 @@ example.tet.d/
 - Generation ids are monotonic `u64` and **MUST NEVER** be reused.
 - Publish builds `packed.tet` + `MANIFEST`, then atomically sets `CURRENT → G` (POSIX rename locally; CAS/conditional write on object stores).
 - Staging after pack is **not** required for sealed verify (decision **D**).
+- Publish **carries forward** the datasets of `CURRENT` (chunks and dataset metadata) into `G+1` unless the caller explicitly drops or replaces them. The result **MUST NOT** depend on whether already published staging parts remain.
 
 ### 2.3 Reader pin (normative)
 
@@ -172,6 +173,9 @@ Standalone `.tet` uses the layout-v1 reader contract unchanged.
 - Identical overlap → **allow** (idempotent retry).
 - New datasets in `G+1` → **OK**.
 - Dtype/shape change of an existing name → **reject** by default (opt-in replace flag; never mutate sealed `G`).
+- These rules apply between new parts and `CURRENT` as well as among new parts. Parts already applied in the lineage are skipped.
+- Replace rebuilds a dataset from the new parts only. Drop omits a `CURRENT` dataset from `G+1`.
+- `MANIFEST.lineage` (optional) records the base generation, applied parts, and claims. `PART_META.staging_nonce` (optional) distinguishes re-staged parts. Details: [carry-forward](../docs/writer_protocol_v2.md#carry-forward).
 
 ---
 

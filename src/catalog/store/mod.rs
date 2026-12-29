@@ -34,8 +34,9 @@ pub use fetch::{
     merge_byte_ranges, plan_catalog_fetch, read_superblock_at, read_tet_summary_at_store,
 };
 pub use ingest::{
-    publish_staged_parts, publish_staged_parts_with_options, seal_staged_generation,
-    seal_staged_generation_with_options, stage_part,
+    dry_run_publish_staged_parts, publish_staged_parts, publish_staged_parts_with_dataset_options,
+    publish_staged_parts_with_options, seal_staged_generation,
+    seal_staged_generation_with_dataset_options, seal_staged_generation_with_options, stage_part,
 };
 pub use local::LocalStore;
 pub use memory::MemoryStore;

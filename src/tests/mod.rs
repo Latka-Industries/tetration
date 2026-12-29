@@ -66,6 +66,7 @@ mod package_verify;
 mod parallel_overlap;
 mod parallel_partial_fold;
 mod publish;
+mod publish_carry;
 mod query;
 mod query_fixtures;
 mod query_wire;

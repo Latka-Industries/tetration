@@ -321,6 +321,16 @@ enum DatasetRemap {
     New(u64),
     /// Same geometry: append only chunks whose coords are not yet present (or match).
     MergeInto(u64),
+    /// Left out of the merge.
+    Skip,
+}
+
+/// One input to [`merge_sources`].
+pub(crate) struct MergeSource<'a> {
+    pub(crate) label: &'a str,
+    pub(crate) bytes: std::borrow::Cow<'a, [u8]>,
+    /// Dataset names this source does not contribute.
+    pub(crate) skip: Option<&'a HashSet<String>>,
 }
 
 fn existing_chunk_payload<'a>(
@@ -377,6 +387,21 @@ pub(crate) fn merge_labeled_tet_files(
         return Ok(());
     }
 
+    let inputs = sources.iter().enumerate().map(|(i, source)| {
+        Ok(MergeSource {
+            label: labels.get(i).map_or("", String::as_str),
+            bytes: std::fs::read(source)?.into(),
+            skip: None,
+        })
+    });
+    merge_sources(dest, inputs)
+}
+
+/// Rewrite the union of `sources` into `dest`, even for a single source.
+pub(crate) fn merge_sources<'a>(
+    dest: &Path,
+    sources: impl IntoIterator<Item = Result<MergeSource<'a>, CatalogError>>,
+) -> Result<(), CatalogError> {
     let mut all_datasets: Vec<DatasetRecordV1> = Vec::new();
     let mut entries: Vec<ChunkIndexEntryV1> = Vec::new();
     let mut payloads: Vec<Vec<u8>> = Vec::new();
@@ -386,14 +411,20 @@ pub(crate) fn merge_labeled_tet_files(
     let mut cursor = 0u64;
     let mut metadata = MetadataMerge::default();
 
-    for (source_i, source) in sources.iter().enumerate() {
-        let data = std::fs::read(source)?;
-        let summary = read_tet_summary_v1(&data)?;
+    for (source_i, source) in sources.into_iter().enumerate() {
+        let source = source?;
+        let data: &[u8] = &source.bytes;
+        let summary = read_tet_summary_v1(data)?;
+        let skipped = |ds: &DatasetRecordV1| source.skip.is_some_and(|s| s.contains(&ds.name));
         if source_i == 0 {
             file_execution = summary.file_execution;
         }
         let mut local_remap: Vec<DatasetRemap> = Vec::with_capacity(summary.datasets.len());
         for ds in &summary.datasets {
+            if skipped(ds) {
+                local_remap.push(DatasetRemap::Skip);
+                continue;
+            }
             if let Some(&existing_id) = name_to_id.get(&ds.name) {
                 let existing = &all_datasets[usize::try_from(existing_id).map_err(|_| {
                     CatalogError::TooLargeForPlatform {
@@ -431,8 +462,12 @@ pub(crate) fn merge_labeled_tet_files(
                     "chunk dataset_id out of range while merging",
                 ));
             };
-            let stored = copy_stored_payload(&data, entry)?;
+            if matches!(remap, DatasetRemap::Skip) {
+                continue;
+            }
+            let stored = copy_stored_payload(data, entry)?;
             let dataset_id = match remap {
+                DatasetRemap::Skip => continue,
                 DatasetRemap::New(id) => id,
                 DatasetRemap::MergeInto(id) => {
                     if let Some(prior) =
@@ -458,8 +493,16 @@ pub(crate) fn merge_labeled_tet_files(
             }
             .push(&mut entries, &mut payloads, cursor)?;
         }
-        let label = labels.get(source_i).map_or("", String::as_str);
-        metadata.add(label, &summary.datasets, summary.metadata)?;
+        if source.skip.is_some() {
+            let kept: Vec<DatasetRecordV1> = summary
+                .datasets
+                .into_iter()
+                .filter(|ds| !skipped(ds))
+                .collect();
+            metadata.add(source.label, &kept, summary.metadata)?;
+        } else {
+            metadata.add(source.label, &summary.datasets, summary.metadata)?;
+        }
     }
 
     // Validate before touching `dest`.

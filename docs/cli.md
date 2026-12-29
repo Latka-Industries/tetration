@@ -219,22 +219,26 @@ Copies each input `.tet` into staging as a **full-grid** part (whole datasets). 
 
 ### `tet publish` / `tet compact`
 
-Freeze sealed staging parts → merge into `packed.tet` → write per-chunk zone maps (`ZONE.json`) and optional `INDEX.json` (`value_postings`, `sorted_axis_range`, `coord_label_postings` when each kind qualifies) → flip `CURRENT`. **`tet compact` is an alias**: compact/merge happens during publish (not a separate visibility step). Staging parts are not updated with those sidecars. A missing index does not change query answers. Local packages use the same exclusive `publishing/<G>/` + heartbeat rule as [writer protocol v2](writer_protocol_v2.md): the lock is taken before building, a concurrent publish of the same generation fails without disturbing the first, and a failed publish removes its own lock. Object-store / multi-host publish is the library `PackageStore` path (`publish_staged_parts` / `PublishOptions`); the CLI still targets a local `.tet.d`.
+Freeze sealed staging parts → merge the new ones onto the datasets in `CURRENT` to form `packed.tet` → write per-chunk zone maps (`ZONE.json`) and optional `INDEX.json` (`value_postings`, `sorted_axis_range`, `coord_label_postings` when each kind qualifies) → flip `CURRENT`. **`tet compact` is an alias**: compact/merge happens during publish (not a separate visibility step). Staging parts are not updated with those sidecars. A missing index does not change query answers. Local packages use the same exclusive `publishing/<G>/` + heartbeat rule as [writer protocol v2](writer_protocol_v2.md): the lock is taken before building, a concurrent publish of the same generation fails without disturbing the first, and a failed publish removes its own lock. Object-store / multi-host publish is the library `PackageStore` path (`publish_staged_parts` / `PublishOptions`, plus `publish_staged_parts_with_dataset_options` and `dry_run_publish_staged_parts`); the CLI still targets a local `.tet.d`.
 
-Merging several parts keeps each dataset's attributes, dimension names, and coordinates, including `tetration_categories` and `_FillValue`. If two parts give the same dataset different values for the same metadata, publish fails and names the dataset, field, and parts. File-level fields such as `created_at` are kept only when all parts agree, and per-part history rows are dropped. See [merged metadata](writer_protocol_v2.md#merged-metadata).
+Datasets already in `CURRENT` carry forward with their values and metadata, so `tet ingest` → `tet publish` appends to a package whether or not `tet gc` ran. Parts that an earlier publish applied are skipped. A new part that disagrees with a published dataset of the same name is rejected unless you pass `--replace`. Use `--drop` to remove a dataset. See [carry-forward](writer_protocol_v2.md#carry-forward).
+
+Merging keeps each dataset's attributes, dimension names, and coordinates, including `tetration_categories` and `_FillValue`. If two parts, or `CURRENT` and a new part, give the same dataset different values for the same metadata, publish fails and names the dataset, field, and sources. File-level fields such as `created_at` are kept only when all parts agree, and per-part history rows are dropped. See [merged metadata](writer_protocol_v2.md#merged-metadata).
 
 | Flag | Effect |
 | ---- | ------ |
 | `--generation G` | Generation id (default: `CURRENT+1`, or `1`; required with `--abort`) |
-| `--parts ID,…` | Explicit part-id list (default: all sealed staging parts) |
-| `--dry-run` | Claim / schema / metadata checks only; do not seal or flip `CURRENT` |
-| `--replace DATASET` | Allow dtype/shape change for that name vs sealed `CURRENT` (repeatable; never mutates sealed `G`) |
+| `--parts ID,…` | Parts to add to `CURRENT` (default: all sealed staging parts). Other staged parts wait for a later publish |
+| `--dry-run` | Claim / schema / metadata / drop checks against `CURRENT` only; do not seal or flip `CURRENT` |
+| `--replace DATASET` | Rebuild that dataset from the new parts, discarding its `CURRENT` chunks and metadata. Allows dtype, shape, value, and metadata changes (repeatable; never mutates sealed `G`) |
+| `--drop DATASET` | Leave that `CURRENT` dataset out of the new generation (repeatable; works with no staged parts). Fails if the name is unknown, is also replaced or newly staged, or if no dataset would remain |
 | `--abort` | Drop a stuck `publishing/<G>/` lock (`--generation` required; refuses `CURRENT`) |
 | `-q` | Quiet |
 
 ```bash
 tet publish climate.tet.d --dry-run
 tet publish climate.tet.d --replace temp
+tet publish climate.tet.d --drop temp
 tet publish climate.tet.d --abort --generation 2
 ```
 
@@ -249,7 +253,7 @@ tet publish climate.tet.d --abort --generation 2
 
 ## `tet gc`
 
-Drop leftover `staging/` sessions and sealed generations older than `CURRENT` / `CURRENT-1` (writer protocol decisions D + J). **Dry-run by default.** Does not change `CURRENT`.
+Drop leftover `staging/` sessions and sealed generations older than `CURRENT` / `CURRENT-1` (writer protocol decisions D + J). **Dry-run by default.** Does not change `CURRENT`. Later publishes keep the datasets in `CURRENT`, but GC also removes staged parts that were never published.
 
 ```bash
 tet gc climate.tet.d

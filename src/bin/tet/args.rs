@@ -197,6 +197,7 @@ pub enum Commands {
     },
     /// Publish sealed staging parts into a new generation (`CURRENT` flip).
     ///
+    /// Datasets in CURRENT carry forward. Parts that were already published are skipped.
     /// Compact/merge of parts happens during this step (see also `tet compact`).
     /// Pass `--abort --generation G` to drop a stuck `publishing/<G>/` lock.
     /// Pass `--dry-run` for claim/schema/metadata checks only (no seal, no `CURRENT` flip).
@@ -206,18 +207,22 @@ pub enum Commands {
         /// Generation id (default: CURRENT+1, or 1 when empty). Required with `--abort`.
         #[arg(long, value_name = "G")]
         generation: Option<u64>,
-        /// Explicit part ids (comma-separated). Default: all sealed staging parts.
+        /// Explicit part ids to add to CURRENT (comma-separated). Default: all sealed staging parts.
         #[arg(long, value_delimiter = ',', value_name = "ID")]
         parts: Option<Vec<String>>,
         /// Drop `publishing/<G>/` for a stuck publish (requires `--generation`; refuses CURRENT).
         #[arg(long)]
         abort: bool,
-        /// Claim / schema / metadata checks only; do not seal or flip `CURRENT`.
+        /// Run the claim / schema / metadata / drop checks only; do not seal or flip `CURRENT`.
         #[arg(long = "dry-run")]
         dry_run: bool,
-        /// Allow dtype/shape change for this dataset name vs sealed CURRENT (repeatable; G+1 only).
+        /// Rebuild this dataset from the new parts, discarding CURRENT's chunks and metadata.
+        /// Allows dtype, shape, value, and metadata changes (repeatable; G+1 only).
         #[arg(long = "replace", value_name = "DATASET")]
         replace: Vec<String>,
+        /// Leave this CURRENT dataset out of the new generation (repeatable; works with empty staging).
+        #[arg(long = "drop", value_name = "DATASET")]
+        drop: Vec<String>,
         #[arg(short = 'q', long)]
         quiet: bool,
     },
@@ -231,6 +236,9 @@ pub enum Commands {
         parts: Option<Vec<String>>,
         #[arg(long = "replace", value_name = "DATASET")]
         replace: Vec<String>,
+        /// Leave this CURRENT dataset out of the new generation (repeatable).
+        #[arg(long = "drop", value_name = "DATASET")]
+        drop: Vec<String>,
         #[arg(short = 'q', long)]
         quiet: bool,
     },
@@ -252,6 +260,7 @@ pub enum Commands {
     },
     /// Drop leftover staging and sealed generations older than CURRENT / CURRENT-1.
     ///
+    /// Later publishes keep the datasets in CURRENT, so removing published parts is safe.
     /// A local `.tet.d` uses package GC. An `s3://bucket/prefix` target (feature
     /// `tetration-s3`, credentials `TETRATION_S3_*`) uses the same retention on
     /// `PackageStore`. Dry-run by default; pass `--apply` to delete.

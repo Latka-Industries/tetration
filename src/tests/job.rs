@@ -890,3 +890,69 @@ from = "sem.toml"
     let stamped = &report.steps[1].data.as_ref().unwrap()["stamped"];
     assert_eq!(stamped[0]["dataset"], "temp");
 }
+
+#[test]
+fn publish_and_compact_steps_drop_datasets() {
+    let dir = scratch_with_csv();
+    let job = toml_job(
+        r#"
+schema_version = 1
+[[step]]
+op = "convert"
+from = "raw/table.csv"
+to = "work/a.tet"
+[[step]]
+op = "ingest"
+from = "work/a.tet"
+to = "work/pkg.tet.d"
+[[step]]
+op = "publish"
+package = "work/pkg.tet.d"
+"#,
+    )
+    .unwrap();
+    run_job(&job, &opts(dir.path())).unwrap();
+    let pkg = crate::catalog::TetPackage::open(dir.path().join("work/pkg.tet.d")).unwrap();
+    for name in ["x", "y"] {
+        let mut w = crate::catalog::TetShardWriter::create(&pkg, name, name).unwrap();
+        let data = 1.0f32.to_le_bytes().to_vec();
+        w.push_dataset(
+            crate::catalog::TetDatasetWrite::f32_row_major(name, &[1], &[1], data).unwrap(),
+        )
+        .unwrap();
+        w.seal().unwrap();
+    }
+    let job = toml_job(
+        r#"
+schema_version = 1
+[[step]]
+op = "publish"
+package = "work/pkg.tet.d"
+[[step]]
+op = "publish"
+package = "work/pkg.tet.d"
+drop = ["x"]
+dry_run = true
+[[step]]
+op = "publish"
+package = "work/pkg.tet.d"
+drop = ["x"]
+[[step]]
+op = "compact"
+package = "work/pkg.tet.d"
+drop = ["y"]
+"#,
+    )
+    .unwrap();
+    run_job(&job, &opts(dir.path())).unwrap();
+    assert_eq!(pkg.current().unwrap(), Some(4));
+    let names: Vec<String> = pkg
+        .open_current()
+        .unwrap()
+        .datasets()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    assert_eq!(names, ["temp", "n"]);
+}

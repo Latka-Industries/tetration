@@ -375,3 +375,45 @@ fn ingest_tet_file_library_roundtrip() {
     let file = pkg.open_current().unwrap();
     assert_eq!(file.summary().unwrap().datasets[0].name, "a");
 }
+
+#[test]
+fn cli_publish_after_gc_keeps_data_and_drop_removes_it() {
+    use crate::catalog::TetPackage;
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.tet");
+    let b = dir.path().join("b.tet");
+    write_one_tet(&a, "a", 1.0, 2.0);
+    write_one_tet(&b, "b", 3.0, 4.0);
+    let root = dir.path().join("p.tet.d");
+    let pkg = root.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = tet_cmd().args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let names = || -> Vec<String> {
+        let file = TetPackage::open(&root).unwrap().open_current().unwrap();
+        file.datasets()
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect()
+    };
+
+    run(&["ingest", a.to_str().unwrap(), "--out", pkg]);
+    run(&["publish", pkg]);
+    run(&["gc", pkg, "--apply"]);
+    run(&["ingest", b.to_str().unwrap(), "--out", pkg]);
+    run(&["publish", pkg]);
+    assert_eq!(names(), ["a", "b"]);
+
+    run(&["gc", pkg, "--apply"]);
+    run(&["publish", pkg, "--drop", "a", "--dry-run"]);
+    assert_eq!(names(), ["a", "b"]);
+    run(&["publish", pkg, "--drop", "a"]);
+    assert_eq!(names(), ["b"]);
+}

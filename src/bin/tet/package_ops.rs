@@ -83,6 +83,7 @@ pub(crate) struct PublishOpts {
     pub abort: bool,
     pub dry_run: bool,
     pub replace: Vec<String>,
+    pub drop: Vec<String>,
     pub quiet: bool,
 }
 
@@ -117,7 +118,7 @@ pub(crate) fn run_publish(opts: &PublishOpts) -> Result<(), String> {
         Some(ids) if !ids.is_empty() => ids.clone(),
         _ => {
             let sealed = list_sealed_parts(&pkg).map_err(cli_error)?;
-            if sealed.is_empty() {
+            if sealed.is_empty() && opts.drop.is_empty() {
                 return Err(cli_error(
                     "no sealed staging parts to publish (run tet ingest first)",
                 ));
@@ -128,6 +129,7 @@ pub(crate) fn run_publish(opts: &PublishOpts) -> Result<(), String> {
 
     let options = PublishPartsOptions {
         replace: opts.replace.clone(),
+        drop: opts.drop.clone(),
     };
     if opts.dry_run {
         let validation = dry_run_publish_parts_with_options(&pkg, generation, &part_ids, &options)

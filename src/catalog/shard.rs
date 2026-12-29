@@ -9,7 +9,7 @@
 //!
 //! Spec: [`docs/writer_protocol_v2.md`](../../docs/writer_protocol_v2.md).
 
-use std::collections::HashSet;
+use std::borrow::Cow;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,11 +17,14 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::CatalogError;
-use super::append::{copy_stored_payload, merge_labeled_tet_files};
-use super::merge_metadata::MetadataMerge;
+use super::append::copy_stored_payload;
 use super::package::{
     GenerationManifest, PACKAGE_PROTOCOL_VERSION, TetPackage, is_safe_path_segment, read_json,
     sha256_file_hex, write_json_atomic,
+};
+use super::publish_plan::{
+    BaseGeneration, PublishLineage, StagedPart, StampedPartMeta, part_identity, plan_publish,
+    require_parts,
 };
 use super::read_tet_summary_v1;
 use super::session::{TetDatasetWrite, TetFile, TetWriterSession};
@@ -169,8 +172,12 @@ impl fmt::Display for SchemaConflict {
 /// Options for [`publish_parts_with_options`] / [`validate_publish_parts_with_options`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PublishPartsOptions {
-    /// Dataset names allowed to change dtype/shape relative to sealed `CURRENT` (opt-in replace).
+    /// Dataset names to rebuild from the new parts alone. The `CURRENT` copy (chunks and
+    /// metadata) is discarded, which allows dtype, shape, value, and metadata changes.
+    /// A name that no new part supplies is left as it is.
     pub replace: Vec<String>,
+    /// Dataset names in `CURRENT` to leave out of the new generation.
+    pub drop: Vec<String>,
 }
 
 /// Staging `PART_META.json` written last when a shard seals.
@@ -358,7 +365,10 @@ impl TetShardWriter {
             part_sha256,
             claims: self.claims.clone(),
         };
-        write_json_atomic(&self.session_dir.join(PART_META_FILE), &meta)?;
+        write_json_atomic(
+            &self.session_dir.join(PART_META_FILE),
+            &StampedPartMeta::new(&meta),
+        )?;
         Ok(meta)
     }
 }
@@ -661,7 +671,10 @@ pub fn ingest_tet_file(
         part_sha256,
         claims,
     };
-    write_json_atomic(&session_dir.join(PART_META_FILE), &meta)?;
+    write_json_atomic(
+        &session_dir.join(PART_META_FILE),
+        &StampedPartMeta::new(&meta),
+    )?;
     Ok(meta)
 }
 
@@ -695,62 +708,81 @@ pub struct PublishValidation {
     pub part_ids: Vec<String>,
 }
 
-/// Reject dtype/shape changes vs sealed `CURRENT` unless the dataset is listed in `replace`.
-///
-/// No `CURRENT` → nothing to compare (first publish). Never mutates sealed generations.
-fn reject_schema_conflicts(
-    package: &TetPackage,
-    frozen: &[(PathBuf, PartMeta)],
-    replace: &HashSet<String>,
-) -> Result<(), CatalogError> {
-    let Some(current) = package.current()? else {
-        return Ok(());
-    };
-    let prior = package.open_generation(current)?;
-    let summary = prior.summary()?;
-    for (_, meta) in frozen {
-        for claim in &meta.claims {
-            let Some(prior_ds) = summary.datasets.iter().find(|d| d.name == claim.name) else {
-                continue;
-            };
-            let shape_changed = prior_ds.dtype != claim.dtype
-                || prior_ds.shape != claim.shape
-                || prior_ds.chunk_shape != claim.chunk_shape;
-            if !shape_changed {
-                continue;
-            }
-            if replace.contains(&claim.name) {
-                continue;
-            }
-            return Err(CatalogError::SchemaConflict(SchemaConflict {
-                dataset: claim.name.clone(),
-                prior_dtype: prior_ds.dtype,
-                prior_shape: prior_ds.shape.clone(),
-                new_dtype: claim.dtype,
-                new_shape: claim.shape.clone(),
-            }));
-        }
-    }
-    Ok(())
+fn staged_part<'a>(dir: &Path, meta: &'a PartMeta) -> Result<StagedPart<'a>, CatalogError> {
+    let raw = fs::read(dir.join(PART_META_FILE))?;
+    let path = dir.join(meta.part_file_name());
+    Ok(StagedPart {
+        meta,
+        identity: part_identity(meta, &raw),
+        load: Box::new(move || Ok(Cow::Owned(fs::read(&path)?))),
+    })
 }
 
-/// Reject metadata the multi-part merge would refuse (conflicts or exceeded limits).
-fn reject_unmergeable_metadata(frozen: &[(PathBuf, PartMeta)]) -> Result<(), CatalogError> {
-    if frozen.len() < 2 {
-        return Ok(());
+/// Read `CURRENT` once and plan the publish of `frozen` on top of it.
+fn plan_local(
+    package: &TetPackage,
+    frozen: &[(PathBuf, PartMeta)],
+    all: &[(PathBuf, PartMeta)],
+    options: &PublishPartsOptions,
+    dest: Option<&Path>,
+) -> Result<PublishLineage, CatalogError> {
+    let selected = frozen
+        .iter()
+        .map(|(dir, meta)| staged_part(dir, meta))
+        .collect::<Result<Vec<_>, _>>()?;
+    let base = match package.current()? {
+        Some(generation) => {
+            let pin = package.pin_generation(generation)?;
+            let manifest = match package.read_manifest(generation) {
+                Ok(manifest) => Some(manifest),
+                Err(CatalogError::GenerationNotSealed(_)) => None,
+                Err(err) => return Err(err),
+            };
+            Some(BaseGeneration {
+                generation,
+                manifest,
+                bytes: fs::read(pin.packed_tet_path())?,
+            })
+        }
+        None => None,
+    };
+    let staged = all
+        .iter()
+        .filter(|_| base.is_some())
+        .map(|(dir, meta)| staged_part(dir, meta))
+        .collect::<Result<Vec<_>, _>>()?;
+    let plan = plan_publish(base, &selected, &staged, options)?;
+    if let Some(dest) = dest {
+        plan.build(dest, &selected)?;
     }
-    let mut metadata = MetadataMerge::default();
-    for (dir, meta) in frozen {
-        let summary = TetFile::open(dir.join(meta.part_file_name()))?.summary()?;
-        metadata.add(&meta.part_id, &summary.datasets, summary.metadata)?;
+    Ok(plan.lineage)
+}
+
+type StagedList = Vec<(PathBuf, PartMeta)>;
+
+/// The selected parts and every sealed part, from one staging scan.
+fn resolve_for_publish(
+    package: &TetPackage,
+    part_ids: &[String],
+    options: &PublishPartsOptions,
+) -> Result<(StagedList, StagedList), CatalogError> {
+    require_parts(part_ids, options)?;
+    let all = list_sealed_parts(package)?;
+    let mut frozen = Vec::with_capacity(part_ids.len());
+    for id in part_ids {
+        let Some(pair) = all.iter().find(|(_, m)| m.part_id == *id) else {
+            return Err(CatalogError::Package("frozen part id not found in staging"));
+        };
+        frozen.push(pair.clone());
     }
-    metadata.finish().map(|_| ())
+    Ok((frozen, all))
 }
 
 /// Resolve `part_ids`, reject differing-byte overlaps, check schema vs `CURRENT` (decision E),
-/// and check that dataset metadata from several parts can be merged.
+/// and check that dataset metadata from `CURRENT` and the new parts can be merged.
 ///
-/// Does not seal or lock. Identical-byte overlaps are allowed (idempotent retry).
+/// Does not seal or lock. Identical-byte overlaps are allowed (idempotent retry). Parts that
+/// an earlier publish already applied are skipped.
 ///
 /// # Errors
 ///
@@ -768,22 +800,21 @@ pub fn validate_publish_parts(
     )
 }
 
-/// [`validate_publish_parts`] with explicit [`PublishPartsOptions`] (opt-in replace).
+/// [`validate_publish_parts`] with explicit [`PublishPartsOptions`] (replace / drop).
+///
+/// `part_ids` may be empty when [`PublishPartsOptions::drop`] is not.
 ///
 /// # Errors
 ///
-/// Same as [`validate_publish_parts`].
+/// Same as [`validate_publish_parts`], plus invalid drop requests.
 pub fn validate_publish_parts_with_options(
     package: &TetPackage,
     generation: u64,
     part_ids: &[String],
     options: &PublishPartsOptions,
 ) -> Result<(PublishValidation, Vec<(PathBuf, PartMeta)>), CatalogError> {
-    let frozen = resolve_part_ids(package, part_ids)?;
-    reject_differing_claim_overlaps(&frozen)?;
-    let replace: HashSet<String> = options.replace.iter().cloned().collect();
-    reject_schema_conflicts(package, &frozen, &replace)?;
-    reject_unmergeable_metadata(&frozen)?;
+    let (frozen, all) = resolve_for_publish(package, part_ids, options)?;
+    plan_local(package, &frozen, &all, options, None)?;
     Ok((
         PublishValidation {
             generation,
@@ -827,12 +858,18 @@ pub fn dry_run_publish_parts_with_options(
     Ok(validation)
 }
 
-/// Single committer: freeze `part_ids` → lock `publishing/<G>/` → merge into `packed.tet` →
-/// seal generation `G`.
+/// Single committer: freeze `part_ids` → lock `publishing/<G>/` → merge the new parts onto
+/// `CURRENT` into `packed.tet` → seal generation `G`.
 ///
-/// The merge is built inside the lock directory. A publisher that loses the lock returns
-/// [`CatalogError::PublishLockHeld`] and changes nothing. A failure after taking the lock
-/// removes the lock and the partial build.
+/// Datasets in `CURRENT` carry forward with their chunks and metadata, so the result does not
+/// depend on whether staging was garbage-collected. Parts already applied by an earlier
+/// publish are skipped. `MANIFEST.part_ids` records `part_ids` as given.
+///
+/// `CURRENT` is read once under the lock and the merge is built inside the lock directory.
+/// A publisher that loses the lock returns [`CatalogError::PublishLockHeld`] and changes
+/// nothing. If `CURRENT` moved during the build, the publish fails with
+/// [`CatalogError::InvalidCurrent`]. A failure before the seal removes the lock and the
+/// partial build.
 ///
 /// Rejects differing overlaps and (by default) dtype/shape changes vs `CURRENT`. Does not GC
 /// staging. Crash before seal leaves `CURRENT` unchanged. Compact happens inside this step
@@ -855,28 +892,21 @@ pub fn publish_parts(
     )
 }
 
-/// [`publish_parts`] with explicit [`PublishPartsOptions`] (opt-in dataset replace).
+/// [`publish_parts`] with explicit [`PublishPartsOptions`] (dataset replace / drop).
 ///
 /// # Errors
 ///
-/// Same as [`publish_parts`].
+/// Same as [`publish_parts`], plus invalid drop requests.
 pub fn publish_parts_with_options(
     package: &TetPackage,
     generation: u64,
     part_ids: &[String],
     options: &PublishPartsOptions,
 ) -> Result<GenerationManifest, CatalogError> {
-    let (_, frozen) = validate_publish_parts_with_options(package, generation, part_ids, options)?;
-
-    let part_paths: Vec<PathBuf> = frozen
-        .iter()
-        .map(|(dir, meta)| dir.join(meta.part_file_name()))
-        .collect();
-    let path_refs: Vec<&Path> = part_paths.iter().map(PathBuf::as_path).collect();
-
-    // Lock before building so a second publisher for `G` stops without touching anything.
+    let (frozen, all) = resolve_for_publish(package, part_ids, options)?;
+    // Lock before reading `CURRENT` so a second publisher for `G` stops without touching anything.
     package.publish_locked(generation, part_ids.to_vec(), |scratch| {
-        merge_labeled_tet_files(scratch, &path_refs, part_ids)
+        plan_local(package, &frozen, &all, options, Some(scratch))
     })?;
     package.read_manifest(generation)
 }

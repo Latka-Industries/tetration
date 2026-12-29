@@ -27,7 +27,13 @@ fn publish_f32(pkg: &TetPackage, generation: u64, session: &str, part: &str, val
     )
     .unwrap();
     w.seal().unwrap();
-    crate::catalog::publish_parts(pkg, generation, &[part.to_owned()]).unwrap();
+    // Later generations overwrite dataset `a`.
+    let options = crate::catalog::PublishPartsOptions {
+        replace: vec!["a".to_owned()],
+        ..Default::default()
+    };
+    crate::catalog::publish_parts_with_options(pkg, generation, &[part.to_owned()], &options)
+        .unwrap();
 }
 
 fn publish_u8(pkg: &TetPackage, generation: u64, vals: &[u8]) {

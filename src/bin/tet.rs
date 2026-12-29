@@ -236,6 +236,7 @@ fn run_write(cmd: Commands) -> Result<(), String> {
             abort,
             dry_run,
             replace,
+            drop,
             quiet,
         } => run_publish(&PublishOpts {
             package,
@@ -244,6 +245,7 @@ fn run_write(cmd: Commands) -> Result<(), String> {
             abort,
             dry_run,
             replace,
+            drop,
             quiet,
         }),
         Commands::Compact {
@@ -251,6 +253,7 @@ fn run_write(cmd: Commands) -> Result<(), String> {
             generation,
             parts,
             replace,
+            drop,
             quiet,
         } => run_compact(&PublishOpts {
             package,
@@ -259,6 +262,7 @@ fn run_write(cmd: Commands) -> Result<(), String> {
             abort: false,
             dry_run: false,
             replace,
+            drop,
             quiet,
         }),
         Commands::Pack {
