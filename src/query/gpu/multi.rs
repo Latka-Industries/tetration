@@ -72,22 +72,50 @@ pub(crate) fn try_multi_driver_fold(
             f16_input,
         });
     }
+    let backends = (0..n_devices)
+        .map(driver_backend)
+        .collect::<Result<Vec<_>, _>>()?;
+    sharded_fold(
+        &backends,
+        used,
+        mmap,
+        plan,
+        max_preview,
+        kind,
+        route,
+        f16_input,
+    )
+}
 
+/// Fold interleaved chunk shards, one per backend, and merge them on the host.
+#[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sharded_fold(
+    backends: &[StreamingGpuBackend],
+    used: &'static str,
+    mmap: &[u8],
+    plan: &ReadPlan,
+    max_preview: usize,
+    kind: ReductionKind,
+    route: DeviceRoute,
+    f16_input: bool,
+) -> Result<(FoldPlanOutcome, DeviceRoute), &'static str> {
+    let n_devices = backends.len();
     let n = plan.logical_element_count;
     let preview_cap = max_preview.min(n);
     let mut preview = vec![0.0_f32; preview_cap];
     let mut gpu_acc = ScalarReductionResult::default_fields(0);
     let mut total_bytes_read_from_disk = 0u64;
 
-    let partials: Result<Vec<(ScalarReductionResult, u64)>, &'static str> = (0..n_devices)
-        .into_par_iter()
-        .map(|device_index| {
+    let partials: Result<Vec<(ScalarReductionResult, u64)>, &'static str> = backends
+        .par_iter()
+        .enumerate()
+        .map(|(device_index, backend)| {
             let indices = shard_chunk_indices(device_index, n_devices, plan.chunks.len());
             if indices.is_empty() {
                 return Ok((ScalarReductionResult::default_fields(0), 0));
             }
-            let backend = driver_backend(device_index)?;
-            streaming_fold_partial_driver(&backend, mmap, plan, kind, f16_input, &indices)
+            streaming_fold_partial_driver(backend, mmap, plan, kind, f16_input, &indices)
         })
         .collect();
 

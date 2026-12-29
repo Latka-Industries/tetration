@@ -216,6 +216,14 @@ esac
 cargo clippy --features "$FEAT" -- -D warnings
 '''
 
+[tasks.cuda-modal]
+description = "Run the CUDA hardware test on a Modal T4 (THI-926; needs `uvx modal setup`)"
+run = "uv run scripts/modal_cuda_test.py"
+
+[tasks.cuda-modal-multi]
+description = "Run the multi-GPU CUDA test on two Modal T4s (THI-926; needs `uvx modal setup`)"
+run = "uv run scripts/modal_cuda_test.py --multi"
+
 [tasks.fuzz-build]
 description = "Build cargo-fuzz verify_tet_bytes target (THI-376; needs nightly)"
 run = "cargo +nightly fuzz build verify_tet_bytes"

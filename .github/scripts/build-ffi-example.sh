@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build examples/ffi_query.c against release libtetration and run on sample.tet.
+# Build examples/ffi_query.c against libtetration and run on sample.tet.
+# Usage: build-ffi-example.sh [release|debug]  (default: release; CI uses debug)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -11,9 +12,17 @@ if [[ ! -f "$SAMPLE" ]]; then
   exit 1
 fi
 
-cargo build --release --no-default-features --features tetration-ffi
+PROFILE="${1:-release}"
+case "$PROFILE" in
+  release) cargo build --release --no-default-features --features tetration-ffi ;;
+  debug) cargo build --no-default-features --features tetration-ffi ;;
+  *)
+    echo "build-ffi-example: unknown profile $PROFILE (expected release or debug)" >&2
+    exit 2
+    ;;
+esac
 
-OUT="target/release"
+OUT="target/$PROFILE"
 LIB_NAME="tetration"
 EXE="$OUT/ffi_query"
 

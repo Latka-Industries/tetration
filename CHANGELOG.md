@@ -4,8 +4,14 @@
 
 ### Added
 
+- Opt-in CUDA hardware test sharing its cases with the ROCm test, and `mise cuda-modal` (`scripts/modal_cuda_test.py`) to run it on a Modal T4 (THI-926).
+- Multi-GPU sharding tests: `mise cuda-modal-multi` runs `cuda:multi` on two Modal T4s and checks each GPU's share of the work, and CI runs the same cases on fake devices.
 - Bench smoke timing history on GitHub Pages via `github-action-benchmark`; `bench-large` now also writes `chart.json` next to `report.json` (THI-896).
 - Manual CI bench smoke workflow (`.github/workflows/bench-smoke.yml`, `workflow_dispatch` only): Ubuntu small-tier CPU `bench-large` via `.github/scripts/bench-smoke.sh`, with downloadable `report.md` / `report.json` (THI-895). Large/extra benches stay local.
+
+### Changed
+
+- CI moves formatting, FFI header, and Python smoke checks into one quick job, runs FFI tests in the main suite, builds the C example in debug mode, folds the MSRV check into the Linux job, uses `rust-cache`, cancels outdated PR runs, and also triggers on fixture, conformance, header, and script changes. The macOS job no longer fails the workflow.
 
 ### Fixed
 

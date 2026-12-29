@@ -1,4 +1,5 @@
-//! ROCm backend checks. The hardware test is opt-in:
+//! Shared CUDA and ROCm backend checks. The hardware tests are opt-in:
+//! `cargo test --lib --features tetration-gpu cuda_reductions -- --ignored`
 //! `cargo test --lib --features tetration-rocm rocm_reductions -- --ignored`.
 
 use super::*;
@@ -8,6 +9,27 @@ use crate::query::gpu::streaming_fold::{
 };
 use crate::query::gpu::try_scalar_gpu_fold;
 use crate::query::{DeviceRoute, ExecutionDeviceHint, QueryExecutionPreview};
+
+#[cfg(feature = "tetration-gpu")]
+const DEVICE: &str = "cuda";
+#[cfg(feature = "tetration-gpu")]
+const DEVICE_MULTI: &str = "cuda:multi";
+#[cfg(feature = "tetration-gpu")]
+use {ExecutionDeviceHint::Cuda as Hint, StreamingGpuBackend::Cuda as Backend};
+
+#[cfg(feature = "tetration-rocm")]
+const DEVICE: &str = "rocm";
+#[cfg(feature = "tetration-rocm")]
+const DEVICE_MULTI: &str = "rocm:multi";
+#[cfg(feature = "tetration-rocm")]
+use {ExecutionDeviceHint::Rocm as Hint, StreamingGpuBackend::Rocm as Backend};
+
+#[path = "reduction_matrix_gpu_multi.rs"]
+mod multi;
+
+/// Serializes hardware tests so per-device work counters stay exact.
+#[cfg(feature = "tetration-gpu")]
+static HARDWARE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const GPU_OPS: [(K, &str); 7] = [
     (K::Sum, "sum"),
@@ -48,8 +70,8 @@ fn query(fx: &Fixture, op: &str, device: &str) -> QueryExecutionPreview {
 
 fn route(index: usize) -> DeviceRoute {
     DeviceRoute {
-        requested: Some(ExecutionDeviceHint::Rocm(index)),
-        used: "rocm",
+        requested: Some(Hint(index)),
+        used: DEVICE,
         gpu_reduce: true,
         cuda_device: Some(index),
         ..DeviceRoute::cpu_only()
@@ -57,6 +79,7 @@ fn route(index: usize) -> DeviceRoute {
 }
 
 /// Without HIP (as in CI) every ROCm route falls back. With HIP, an invalid index does.
+#[cfg(feature = "tetration-rocm")]
 #[test]
 fn rocm_falls_back_to_cpu_without_a_device() {
     let fx = fixture(
@@ -90,6 +113,12 @@ fn rocm_falls_back_to_cpu_without_a_device() {
 
 fn check(fx: &Fixture, label: &str) {
     let plan = fx.plan("");
+    // Streaming reduces a chunk on the host, still reporting the GPU, if this fails.
+    assert_eq!(
+        Backend(0).vram_check_chunk(fx.vals.len() * 4),
+        Ok(()),
+        "{label}: device cannot hold this input"
+    );
     let want = scalar_expect(&fx.vals, &all);
     for (kind, name) in GPU_OPS {
         let expected = [reference(kind, &want.cells[0])];
@@ -97,8 +126,8 @@ fn check(fx: &Fixture, label: &str) {
         let stream = |pipeline| {
             streaming_fold_chunk_subset(StreamingFoldSubsetRequest {
                 fold: StreamingFoldRequest {
-                    backend: StreamingGpuBackend::Rocm(0),
-                    used: "rocm",
+                    backend: Backend(0),
+                    used: DEVICE,
                     cuda_device: Some(0),
                     mmap: &fx.bytes,
                     plan: &plan,
@@ -118,7 +147,7 @@ fn check(fx: &Fixture, label: &str) {
         ] {
             let ctx = format!("{} {label} {name} {path}", fx.dt.wire_label());
             let (out, used) = res.unwrap_or_else(|e| panic!("{ctx}: {e}"));
-            assert_eq!(used.used, "rocm", "{ctx}");
+            assert_eq!(used.used, DEVICE, "{ctx}");
             let got = actual(kind, &out.operation, true).unwrap();
             assert!(
                 same(&got, &expected, 1e-5),
@@ -130,9 +159,22 @@ fn check(fx: &Fixture, label: &str) {
     }
 }
 
+#[cfg(feature = "tetration-gpu")]
+#[test]
+#[ignore = "needs an NVIDIA GPU with CUDA"]
+fn cuda_reductions_match_reference() {
+    let _guard = HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
+    reductions_match_reference();
+}
+
+#[cfg(feature = "tetration-rocm")]
 #[test]
 #[ignore = "needs an AMD GPU with ROCm"]
 fn rocm_reductions_match_reference() {
+    reductions_match_reference();
+}
+
+fn reductions_match_reference() {
     let (inf, nan) = (f64::INFINITY, f64::NAN);
     let cases: [(&str, [f64; 6]); 8] = [
         ("finite", [1.0, -2.0, 3.5, 8.0, 0.5, 4.0]),
@@ -157,18 +199,18 @@ fn rocm_reductions_match_reference() {
         }
         check(&fixture(dt, &[1], &[1], &[-7.5]), "single");
 
-        // More than 256 blocks' worth of elements forces several passes and striding.
+        // More than 256 blocks' worth of elements forces several passes (and striding on ROCm).
         let big = generate(dt, Data::Small, 600 * 500);
         for chunk in [[600, 500], [256, 192]] {
             check(&fixture(dt, &[600, 500], &chunk, &big), "large grid");
         }
 
         let fx = fixture(dt, &[5, 7], &[3, 4], &generate(dt, Data::Small, 35));
-        for (device, used) in [("rocm", "rocm"), ("rocm:multi", "rocm:multi")] {
+        for device in [DEVICE, DEVICE_MULTI] {
             let ex = query(&fx, "sum", device);
             assert_eq!(
                 ex.device_used,
-                Some(used),
+                Some(device),
                 "{:?}",
                 ex.device_fallback_reason
             );

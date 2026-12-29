@@ -32,10 +32,16 @@ pub(crate) enum StreamingGpuBackend {
     /// Test stand-in: chunks larger than `max_elems` take the CPU fallback.
     #[cfg(test)]
     Fake { max_elems: usize },
+    /// Test stand-in that counts the elements it reduces, or fails when `fail` is set.
+    #[cfg(all(test, any(feature = "tetration-gpu", feature = "tetration-rocm")))]
+    Counted {
+        elems: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        fail: bool,
+    },
 }
 
 impl StreamingGpuBackend {
-    fn vram_check_chunk(&self, bytes: usize) -> Result<(), &'static str> {
+    pub(crate) fn vram_check_chunk(&self, bytes: usize) -> Result<(), &'static str> {
         match self {
             #[cfg(feature = "tetration-gpu")]
             Self::Cuda(idx) => CudaDevice(*idx).vram_check(bytes),
@@ -47,6 +53,8 @@ impl StreamingGpuBackend {
             Self::Fake { max_elems } if bytes / 4 > *max_elems => Err("gpu_vram_exceeded"),
             #[cfg(test)]
             Self::Fake { .. } => Ok(()),
+            #[cfg(all(test, any(feature = "tetration-gpu", feature = "tetration-rocm")))]
+            Self::Counted { .. } => Ok(()),
         }
     }
 
@@ -64,6 +72,13 @@ impl StreamingGpuBackend {
             Self::Metal => MetalDevice.reduce_guarded(vals, kind),
             #[cfg(test)]
             Self::Fake { .. } => Ok(host_partial(vals, kind)),
+            #[cfg(all(test, any(feature = "tetration-gpu", feature = "tetration-rocm")))]
+            Self::Counted { fail: true, .. } => Err("gpu_runtime_error"),
+            #[cfg(all(test, any(feature = "tetration-gpu", feature = "tetration-rocm")))]
+            Self::Counted { elems, .. } => {
+                elems.fetch_add(vals.len(), std::sync::atomic::Ordering::Relaxed);
+                Ok(host_partial(vals, kind))
+            }
         }
     }
 }
