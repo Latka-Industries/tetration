@@ -245,8 +245,23 @@ fn run_materialize_required_operation(
     // A dense integer buffer cannot mark rejected cells unambiguously, so filtered
     // integer stats read the kept cells directly and preview them like a filtered fold.
     if dtype.is_integer() && (plan.cell_filter.is_some() || plan.label_eq.is_some()) {
-        let (values, bytes) = materialize::stats::filtered_values_as_f64(mmap, plan, dtype)?;
-        let operation = materialize::stats::run_tier_c_values(values, plan, op)?;
+        let (operation, bytes, strategy) = if budget.full_tensor_exceeds_budget(plan, dtype)? {
+            let (operation, bytes) =
+                materialize::stats::run_filtered_tier_c_in_spill(mmap, plan, dtype, op, allowlist)?;
+            (
+                operation,
+                bytes,
+                budget::MemoryStrategy::TempSpillMaterialize,
+            )
+        } else {
+            let (values, bytes) = materialize::stats::filtered_values_as_f64(mmap, plan, dtype)?;
+            let operation = materialize::stats::run_tier_c_values(values, plan, op)?;
+            (
+                operation,
+                bytes,
+                budget::MemoryStrategy::InMemoryMaterialize,
+            )
+        };
         let policy =
             fold::fold_policy::FoldIoPolicy::resolve(plan, budget, execution, dtype, false)?;
         let kind = fold::reduction::ReductionKind::Count;
@@ -257,7 +272,7 @@ fn run_materialize_required_operation(
         folded.total_bytes_read_from_disk = bytes;
         return Ok(fold_outcome_to_preview(FoldPreviewInput {
             folded,
-            strategy: budget::MemoryStrategy::InMemoryMaterialize,
+            strategy,
             budget: *budget,
             plan,
             dtype,

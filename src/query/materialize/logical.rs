@@ -100,3 +100,32 @@ pub(crate) fn materialized_logical_as_f64(
         },
     }
 }
+
+/// Path and stored dtype of a selection held in a temp spill file.
+pub(crate) fn temp_spill_of(
+    materialized: &MaterializedLogical,
+) -> Option<(&std::path::Path, crate::utils::dtype::ElementDtype)> {
+    use crate::utils::dtype::ElementDtype as D;
+    macro_rules! find {
+        ($($v:ident => $b:path),*) => {
+            match materialized {
+                $(MaterializedLogical::$v { backing, .. } => match backing {
+                    $b(temp) => Some((temp.path(), D::$v)),
+                    _ => None,
+                },)*
+            }
+        };
+    }
+    find!(
+        F32 => LogicalF32Backing::TempSpill,
+        F64 => LogicalF64Backing::TempSpill,
+        F16 => LogicalF16Backing::TempSpill,
+        I32 => int::LogicalI32Backing::TempSpill,
+        I64 => int::LogicalI64Backing::TempSpill,
+        U8 => int::LogicalU8Backing::TempSpill,
+        U16 => int::LogicalU16Backing::TempSpill,
+        I16 => int::LogicalI16Backing::TempSpill,
+        U32 => int::LogicalU32Backing::TempSpill,
+        U64 => int::LogicalU64Backing::TempSpill
+    )
+}

@@ -165,19 +165,46 @@ pub(crate) fn scatter_chunk_into_option<E>(
 where
     E: IntScatter + ChunkElem,
 {
+    let len = out.len();
+    scatter_int_cells::<E>(mmap, plan, c, len, |li, v| out.write(li, Some(v)))
+}
+
+/// Scatter one integer chunk straight into `out`, masking filtered cells.
+pub(crate) fn scatter_int_chunk_dense<E>(
+    mmap: &[u8],
+    plan: &ReadPlan,
+    c: &PlannedChunkIo,
+    out: &mut [E],
+) -> Result<u64, TetError>
+where
+    E: IntScatter + ChunkElem,
+{
+    scatter_int_cells::<E>(mmap, plan, c, out.len(), |li, v| out[li] = v)
+}
+
+fn scatter_int_cells<E>(
+    mmap: &[u8],
+    plan: &ReadPlan,
+    c: &PlannedChunkIo,
+    len: usize,
+    mut store: impl FnMut(usize, E),
+) -> Result<u64, TetError>
+where
+    E: IntScatter + ChunkElem,
+{
     let mask = if plan.cell_filter.is_some() || plan.label_eq.is_some() {
         Some(integer_filter_mask_for_plan::<E>(plan)?)
     } else {
         None
     };
     visit_planned_chunk_elem::<E, _>(mmap, plan, c, |li, v| {
-        if li < out.len() {
-            out.write(
+        if li < len {
+            store(
                 li,
-                Some(match mask {
+                match mask {
                     Some(masked) if !fold_keeps_element(plan, li, v.to_f64()) => masked,
                     _ => v,
-                }),
+                },
             );
         }
         Ok(())

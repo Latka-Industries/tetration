@@ -7,6 +7,8 @@ mod visit;
 
 pub use prepare::planned_chunk_mmap_slices;
 
+pub(crate) use elem::ChunkElem;
+
 // Re-export the former flat-module `pub`/`pub(crate)` surface so call sites keep
 // `chunk_decode::…` paths. Some symbols are only used inside this directory today.
 #[allow(unused_imports)]
@@ -29,4 +31,5 @@ pub(crate) use scatter::{
     scatter_chunk_into_plan_f16, scatter_chunk_into_plan_f64, scatter_chunk_into_plan_i16,
     scatter_chunk_into_plan_i32, scatter_chunk_into_plan_i64, scatter_chunk_into_plan_u8,
     scatter_chunk_into_plan_u16, scatter_chunk_into_plan_u32, scatter_chunk_into_plan_u64,
+    scatter_int_chunk_dense,
 };

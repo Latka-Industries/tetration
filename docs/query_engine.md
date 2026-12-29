@@ -319,6 +319,8 @@ When logical selection exceeds the budget and neither **`operation`** nor spill 
 
 Capped preview allocates only `min(cap, logical)` elements in the dtype-appropriate preview field (not the full logical tensor). Full materialize (`max_elements: None`) still requires a buffer sized to the logical selection.
 
+**Spilled statistics** read the stored values straight from the temp file's mapping for every dtype, with no full `f64` copy in RAM. Scalar `median` and `quantile` reorder values inside that mapping. `histogram`, `covariance`, and `correlation` only read it. Per-axis ops gather the values for one output cell at a time; when that exceeds 8 MiB they use a second temp file beside the first. Filtered integer statistics over budget store their kept cells as `f64` in a temp file. Only the result, and for label `group_by` an index along each grouped axis, stays in RAM. `spill` export likewise writes every dtype, integers included, directly into the output mapping.
+
 ### Spill path allowlist
 
 Spill targets come from query JSON (`"spill": "…"`). **Relative paths** resolve against the **`.tet` file’s directory** (not shell cwd).

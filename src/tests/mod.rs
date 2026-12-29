@@ -69,6 +69,7 @@ mod semantics;
 mod session;
 mod shard;
 mod small_tet_fixtures;
+mod spill_in_place;
 mod store;
 mod store_cache;
 mod store_ingest;

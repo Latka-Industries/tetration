@@ -69,18 +69,48 @@ fn matrix_layout(shape: &[u64], obs_axis: usize) -> Result<Matrix2dLayout, TetEr
     })
 }
 
+/// Stored element that tier-C statistics read as `f64`.
+pub(crate) trait StatElem: bytemuck::Pod {
+    fn stat(self) -> f64;
+}
+
+macro_rules! stat_elem {
+    ($($t:ty => |$v:ident| $e:expr),* $(,)?) => {$(
+        impl StatElem for $t {
+            #[inline]
+            fn stat(self) -> f64 {
+                let $v = self;
+                $e
+            }
+        }
+    )*};
+}
+
+stat_elem! {
+    f64 => |v| v,
+    f32 => |v| f64::from(v),
+    half::f16 => |v| f64::from(v),
+    i16 => |v| f64::from(v),
+    i32 => |v| f64::from(v),
+    i64 => |v| v as f64,
+    u8 => |v| f64::from(v),
+    u16 => |v| f64::from(v),
+    u32 => |v| f64::from(v),
+    u64 => |v| v as f64,
+}
+
 #[inline]
-fn value_at(values: &[f64], layout: Matrix2dLayout, sample: usize, var: usize) -> f64 {
+fn value_at<T: StatElem>(values: &[T], layout: Matrix2dLayout, sample: usize, var: usize) -> f64 {
     let li = if layout.obs_axis == 0 {
         sample * layout.stride + var
     } else {
         var * layout.stride + sample
     };
-    values[li]
+    values[li].stat()
 }
 
-fn population_covariance_matrix(
-    values: &[f64],
+fn population_covariance_matrix<T: StatElem>(
+    values: &[T],
     layout: Matrix2dLayout,
 ) -> Result<Vec<f64>, TetError> {
     let Matrix2dLayout { n_obs, n_var, .. } = layout;
@@ -155,8 +185,18 @@ fn matrix_preview_fields(
     fields
 }
 
+#[cfg(test)]
 pub(crate) fn run_covariance_correlation(
     values: &[f64],
+    shape: &[u64],
+    obs_axis: usize,
+    correlation: bool,
+) -> Result<OperationPreviewFields, TetError> {
+    run_covariance_correlation_on(values, shape, obs_axis, correlation)
+}
+
+pub(crate) fn run_covariance_correlation_on<T: StatElem>(
+    values: &[T],
     shape: &[u64],
     obs_axis: usize,
     correlation: bool,
