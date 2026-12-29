@@ -51,6 +51,7 @@ mod fs_device;
 mod gc;
 mod job;
 mod layout_roundtrip;
+mod merge_metadata;
 mod metadata;
 mod output_paths;
 mod package;

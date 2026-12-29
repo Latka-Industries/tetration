@@ -125,6 +125,8 @@ Do **not** conflate them:
 - **`coords`** — O(`shape[d]`) inline label vectors per axis (limits in [`MetadataLimitsV1`](../src/catalog/metadata.rs)); large coords may spill via `metadata_spill`.
 - **`attrs`** — scalar string metadata (`units`, `_FillValue`, `missing_value`, …); used by `null_count` and `tet info`. Optional declared science/media keys (`frame_rate`, `crs`, …) are documented in [`semantics.md`](semantics.md); they do not change layout_version.
 
+Merging several files with `merge_tet_files` (multi-part publish) combines this metadata under the [merged metadata rules](writer_protocol_v2.md#merged-metadata).
+
 **Coordinate labels ≠ a query index by default.** Storing labels enables **name → integer index** resolution at plan time. Fast **filter / group-by** on high-cardinality keys may additionally need an auxiliary lookup structure — a separate layout/query decision.
 
 See [query engine — dimension names vs coordinates](query_engine.md#dimension-names-vs-coordinate-labels).
