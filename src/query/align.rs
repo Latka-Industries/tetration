@@ -73,16 +73,8 @@ pub(crate) fn check_alignment(
             }
         }
 
-        let coord_key_left = name_left
-            .as_deref()
-            .unwrap_or(left_idx_s.as_str())
-            .to_owned();
-        let coord_key_right = name_right
-            .as_deref()
-            .unwrap_or(right_idx_s.as_str())
-            .to_owned();
-        let labels_left = coord_labels(left_meta, &coord_key_left);
-        let labels_right = coord_labels(right_meta, &coord_key_right);
+        let labels_left = coord_labels(left_meta, left_idx, extent_left);
+        let labels_right = coord_labels(right_meta, right_idx, extent_right);
         match (&labels_left, &labels_right) {
             (None, None) => {}
             (Some(a), Some(b)) if a == b => {}
@@ -119,6 +111,6 @@ pub(crate) fn check_alignment(
     })
 }
 
-fn coord_labels<'a>(meta: Option<&'a DatasetMetadataV1>, key: &str) -> Option<&'a [String]> {
-    meta?.coords.as_ref()?.get(key).map(|c| c.labels.as_slice())
+fn coord_labels(meta: Option<&DatasetMetadataV1>, d: usize, extent: u64) -> Option<&[String]> {
+    meta?.coord_axis(d, extent).map(|c| c.labels.as_slice())
 }

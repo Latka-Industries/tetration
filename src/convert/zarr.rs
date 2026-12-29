@@ -157,15 +157,9 @@ pub(crate) fn read_zarr_tile_le_into(
     buf: &mut [u8],
 ) -> Result<(), ConvertError> {
     if let Some(source_chunks) = spec.zarr_source_chunks {
-        return read_zarr_rechunked_tile(
-            objects,
-            array_rel,
-            zstd,
-            v2_sep,
-            spec,
-            source_chunks,
-            buf,
-        );
+        read_zarr_rechunked_tile(objects, array_rel, zstd, v2_sep, spec, source_chunks, buf)?;
+        swap_tile_if_big_endian(spec, buf);
+        return Ok(());
     }
     let elem_size = spec.dtype.elem_size();
     let ranges = tile_axis_ranges(spec);
@@ -194,7 +188,19 @@ pub(crate) fn read_zarr_tile_le_into(
         ndim: spec.ndim,
         tile_shape: &tile_shape,
     }
-    .copy_into(buf)
+    .copy_into(buf)?;
+    swap_tile_if_big_endian(spec, buf);
+    Ok(())
+}
+
+/// Turn an assembled tile of big-endian elements into little-endian `.tet` bytes.
+fn swap_tile_if_big_endian(spec: ImportTileRead<'_>, buf: &mut [u8]) {
+    let elem_size = spec.dtype.elem_size();
+    if spec.zarr_big_endian && elem_size > 1 {
+        for elem in buf.chunks_exact_mut(elem_size) {
+            elem.reverse();
+        }
+    }
 }
 
 /// Assemble one `.tet` tile from Zarr chunk files whose grid is not the output grid.
@@ -482,17 +488,20 @@ fn plan_zarr_array(
                 .collect()
         });
     let source = chunk_shape_for_import(&shape, zarr_chunks);
-    Ok(finish_zarr_plan(ZarrPlanBuild {
+    let codecs = parse_zarr_v3_codecs(name, meta.codecs.as_deref().unwrap_or_default())?;
+    let mut plan = finish_zarr_plan(ZarrPlanBuild {
         name,
         array_rel,
         dtype,
         shape,
         source,
-        zstd: zarr_chunk_payload_zstd(meta),
+        zstd: codecs.zstd,
         v2_sep: None,
         attrs: zarr_array_attrs(&meta.attributes),
         chunk_bytes,
-    }))
+    });
+    plan.zarr_big_endian = codecs.big_endian;
+    Ok(plan)
 }
 
 fn map_zarr_dtype(
@@ -520,15 +529,56 @@ fn map_zarr_dtype(
     })
 }
 
-fn zarr_chunk_payload_zstd(meta: &ZarrNodeMeta) -> bool {
-    meta.codecs.as_ref().is_some_and(|codecs| {
-        codecs.iter().any(|codec| {
-            codec
-                .get("name")
-                .and_then(|v| v.as_str())
-                .is_some_and(|name| name == "zstd")
-        })
-    })
+/// How a supported Zarr v3 codec chain encodes its chunks.
+#[derive(Default)]
+struct ZarrV3Codecs {
+    zstd: bool,
+    big_endian: bool,
+}
+
+fn zarr_codec_name(codec: &serde_json::Value) -> Option<&str> {
+    codec
+        .as_str()
+        .or_else(|| codec.get("name").and_then(|v| v.as_str()))
+}
+
+/// Accept `bytes` (either byte order), optionally followed by one `zstd`.
+///
+/// A chain without `bytes` is read as little-endian, as earlier releases did. Any other
+/// codec or ordering is a skip, because copying its bytes through would corrupt the data.
+fn parse_zarr_v3_codecs(
+    name: &str,
+    codecs: &[serde_json::Value],
+) -> Result<ZarrV3Codecs, ConvertError> {
+    let reject = |detail: String| ConvertError::UnsupportedDtype {
+        name: name.to_owned(),
+        detail,
+    };
+    let mut out = ZarrV3Codecs::default();
+    for (index, codec) in codecs.iter().enumerate() {
+        match zarr_codec_name(codec) {
+            Some("bytes") if index == 0 => {
+                let endian = codec.get("configuration").and_then(|c| c.get("endian"));
+                match endian.map(|e| e.as_str()) {
+                    None | Some(Some("little")) => {}
+                    Some(Some("big")) => out.big_endian = true,
+                    Some(_) => {
+                        let shown = endian.map(ToString::to_string).unwrap_or_default();
+                        return Err(reject(format!("zarr bytes codec endian {shown}")));
+                    }
+                }
+            }
+            Some("zstd") if !out.zstd => out.zstd = true,
+            Some(other @ ("bytes" | "zstd")) => {
+                return Err(reject(format!(
+                    "zarr codec `{other}` is out of order or repeated"
+                )));
+            }
+            Some(other) => return Err(reject(format!("zarr codec `{other}`"))),
+            None => return Err(reject("zarr codec without a name".into())),
+        }
+    }
+    Ok(out)
 }
 
 struct ZarrChunkRead<'a> {

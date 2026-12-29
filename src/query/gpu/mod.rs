@@ -2,7 +2,7 @@
 //!
 //! - **10b** `tetration-gpu` — CUDA (`cuda` / `cuda:multi` / `auto` on NVIDIA)
 //! - **10c** `tetration-metal` — Metal (`metal` / `auto` on macOS)
-//! - **10d** `tetration-rocm` — HIP via cudarc (`rocm` / `rocm:multi` on AMD Linux)
+//! - **10d** `tetration-rocm` — native HIP (`rocm` on AMD Linux)
 
 #[cfg(all(feature = "tetration-gpu", feature = "tetration-rocm"))]
 compile_error!("enable only one of `tetration-gpu` or `tetration-rocm` per build");
@@ -24,10 +24,13 @@ mod host;
 pub(crate) mod streaming_fold;
 
 #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
-mod multi;
+pub(crate) mod multi;
 
 #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
-mod cuda;
+mod kernels;
+
+#[cfg(feature = "tetration-gpu")]
+pub(crate) mod cuda;
 
 #[cfg(feature = "tetration-rocm")]
 mod rocm;
@@ -73,7 +76,7 @@ pub(crate) fn try_scalar_gpu_fold(
                 f16_input,
             );
         }
-        #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
+        #[cfg(feature = "tetration-gpu")]
         "cuda" | "cuda:multi" => {
             return scalar_fold::try_scalar_f32_fold_cuda(
                 mmap,

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::catalog::append::merge_tet_files;
+use crate::catalog::append::merge_labeled_tet_files;
 use crate::catalog::package::{self, GenerationManifest, PACKAGE_PROTOCOL_VERSION};
 use crate::catalog::shard::{ClaimOverlap, PartMeta, overlapping_dataset_bytes_match};
 use crate::catalog::{CatalogError, DatasetClaim, read_tet_summary_v1};
@@ -156,7 +156,7 @@ pub fn seal_staged_generation_with_options(
     }
     let refs: Vec<&Path> = part_paths.iter().map(PathBuf::as_path).collect();
     let packed_path = tmp.0.join("packed.tet");
-    merge_tet_files(&packed_path, &refs)?;
+    merge_labeled_tet_files(&packed_path, &refs, part_ids)?;
     let embedded = crate::catalog::embed_indexes_in_tet(&packed_path, generation)?;
     let packed = fs::read(&packed_path)?;
 

@@ -4,7 +4,7 @@ use crate::query::fold::reduction::{ArgIndexAccum, ReductionKind, ValueAccum};
 use crate::utils::{f16_le, f32_le, f64_le, i16_le, i32_le, i64_le, u8_le, u16_le, u32_le, u64_le};
 
 /// Wire element type for chunk decode / visit / scatter.
-pub(super) trait ChunkElem: Copy {
+pub(crate) trait ChunkElem: Copy {
     const ELEM_SIZE: usize;
     fn read_at(raw: &[u8], index: usize) -> Self;
 }
@@ -80,7 +80,7 @@ impl ChunkElem for half::f16 {
 }
 
 /// Scalar fold hooks for floating chunk payloads (`f32` / `f64`).
-pub(super) trait FoldChunkElem: ChunkElem {
+pub(crate) trait FoldChunkElem: ChunkElem {
     fn as_f64(v: Self) -> f64;
     fn push_le_bytes(value: &mut ValueAccum, raw: &[u8], kind: ReductionKind);
     fn push_arg(arg: &mut ArgIndexAccum, li: u64, v: Self, kind: ReductionKind);

@@ -637,7 +637,7 @@ pub(crate) fn rewrite_footer_with_index_spills(
     }
 
     let payload_end = payload_end_from_path(path)?;
-    let meta_spill = metadata_spill_if_needed(logical)?;
+    let meta_spill = metadata_spill_if_needed(logical, payload_end, zone_maps, secondary_index)?;
     let (zone_ref, index_ref, metadata_ref) = spill_refs_at(
         payload_end,
         zone_maps,
@@ -695,13 +695,21 @@ fn payload_end_from_bytes(data: &[u8]) -> Result<usize, CatalogError> {
     })
 }
 
-fn metadata_spill_if_needed(logical: &FooterBlobV1) -> Result<Option<Vec<u8>>, CatalogError> {
+fn metadata_spill_if_needed(
+    logical: &FooterBlobV1,
+    payload_end: usize,
+    zone_maps: Option<&[u8]>,
+    secondary_index: Option<&[u8]>,
+) -> Result<Option<Vec<u8>>, CatalogError> {
     let Some(meta) = &logical.metadata else {
         return Ok(None);
     };
     let meta_json =
         serde_json::to_vec(meta).map_err(|_| CatalogError::InvalidWriteSpec("metadata JSON"))?;
-    let probe = FooterBlobWire::from(logical);
+    let mut probe = FooterBlobWire::from(logical);
+    // The index refs share the inline budget, so count them before choosing to spill.
+    (probe.zone_maps_ref, probe.secondary_index_ref, _) =
+        spill_refs_at(payload_end, zone_maps, secondary_index, None, logical)?;
     let inline =
         serde_json::to_vec(&probe).map_err(|_| CatalogError::InvalidWriteSpec("footer JSON"))?;
     if metadata::validate_footer_json_len(&inline).is_err() {

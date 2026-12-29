@@ -4,20 +4,42 @@
 
 ### Added
 
+- Opt-in CUDA hardware test sharing its cases with the ROCm test, and `mise cuda-modal` (`scripts/modal_cuda_test.py`) to run it on a Modal T4 (THI-926).
+- Multi-GPU sharding tests: `mise cuda-modal-multi` runs `cuda:multi` on two Modal T4s and checks each GPU's share of the work, and CI runs the same cases on fake devices.
 - Bench smoke timing history on GitHub Pages via `github-action-benchmark`; `bench-large` now also writes `chart.json` next to `report.json` (THI-896).
 - Manual CI bench smoke workflow (`.github/workflows/bench-smoke.yml`, `workflow_dispatch` only): Ubuntu small-tier CPU `bench-large` via `.github/scripts/bench-smoke.sh`, with downloadable `report.md` / `report.json` (THI-895). Large/extra benches stay local.
+- The `parse_query_json` fuzz target now checks that every accepted query survives serialization, with new seeds for named axes and pipeline `write` steps. The test suite runs the same check over fixtures and fuzz seeds (THI-918).
+
+### Changed
+
+- CI moves formatting, FFI header, and Python smoke checks into one quick job, runs FFI tests in the main suite, builds the C example in debug mode, folds the MSRV check into the Linux job, uses `rust-cache`, cancels outdated PR runs, and also triggers on fixture, conformance, header, and script changes. The macOS job no longer fails the workflow.
 
 ### Fixed
 
+- Pipelined GPU streaming no longer copies the whole file into memory (THI-915).
+- The CUDA memory check now uses free device memory. It used total memory.
+- CUDA reductions upload their input once. A failed device allocation or missing CUDA libraries now fall back to the CPU, where they used to panic.
+
 - `spill` output and statistics computed over the memory budget now mark chunks a filter skipped as NaN. They held 0, which changed `median`, `quantile`, and `histogram` results.
+- `spill` and transform output can no longer overwrite the source `.tet`, write inside a `.tet.d` package, or write through a symlink. Rejected paths no longer create directories. Default output for a package now goes beside the package (THI-898).
+- Executed queries accept a bare `.tet` filename such as `-t data.tet -x` in the CLI, jobs, and the C API (THI-910).
 - Filtered integer reads and spills fill skipped chunks with the dataset fill. They used to fail with "unset elements".
 - Previews attached to filtered reductions mask every rejected cell like a plain read does, so they no longer depend on chunk layout. Integer previews without a usable fill are unchanged.
 - `median` of an even number of equal infinities returns that infinity.
+- Streaming session writes now count fill values as nulls in zone maps, so `is_null` and `ne` filters find those cells. Run `tet index` on files written this way by earlier versions (THI-904).
+- End-aligned `window` bins now apply padding and report correct `arg_min` and `arg_max` indices. Left-padded rolling windows also report the right index when a pad slot wins (THI-905).
+- Transform sidecars keep only the coordinate labels covered by the selection, `align` finds the same coordinates as the rest of the engine, and label `selection` rejects label lists that don't match the axis length (THI-906).
+- Multiprocess `median` and other tier-C operations now honor `group_by` and return the same groups as local execution (THI-908).
 - `mean`, `min`, `max`, `var`, and `std` return NaN when a filter keeps no cells. They previously returned 0.
 - A `selection` with labels and more axes than the dataset now returns an error. It used to panic.
 - `selection` labels, `label_filter`, label `group_by`, and secondary indexes no longer borrow coordinate labels that belong to another axis of the same length.
 - `materialize_query_transform_ram` and `execute_sharded_tier_c_multiprocess` accept axis names such as `"t"`.
 - Transform statistics now use only finite cells, so one NaN or infinity no longer wipes out `zscore`, `center`, `scale`, `l1`, or `l2` output.
+- Parquet import converts `int64` and `uint64` values that follow a null to `f64`. Their raw bits used to be stored as `f64` (THI-899).
+- Zarr v3 import reads big-endian data correctly and skips arrays with unsupported codecs such as `transpose`, which used to import misplaced values (THI-899).
+- HDF5 and NetCDF import stores signed 8-bit data as `i16`, so negative values are kept. They used to be imported as `u8` (THI-899).
+- After CF decoding, HDF5 and NetCDF import moves `_FillValue`, `missing_value`, and `fill_value` to inactive `tetration_source_*` attrs, so filters no longer drop valid cells. `missing_value` and `fill_value` cells now decode to NaN too. Use `nan_count` on these datasets (THI-900).
+- HDF5 import keeps the full precision of numeric attributes, which used to be rounded to `f32` (THI-900).
 - Filtered `softmax` no longer counts rejected cells, and spilled transforms write NaN for chunks a filter skipped.
 - `covariance` and `correlation` results now print in quiet, table, and default job output (THI-911).
 - `--format table` previews of 2D data build only the rows and columns that hold shown values (THI-911).
@@ -31,17 +53,26 @@
 - Per-axis reductions on `u8`, `u16`, `i16`, `u32`, and `u64` now decode the stored type (they were read as `i32`) and return a preview of that type.
 - Reads, spills, and reductions with a preview no longer fail with "unset elements" when float data contains NaN. Missing chunks are detected from tile geometry.
 - `arg_min` / `arg_max` return the lowest index on ties regardless of chunk layout or parallelism, and skip NaN.
+- Publishing several parts together keeps each dataset's attributes, dimension names, coordinates, and category labels. Conflicting metadata for the same dataset now fails the publish and `--dry-run` (THI-901).
+- Concurrent publishes of the same local generation can no longer mix up each other's data. A failed publish also releases its lock, so it can be retried right away (THI-902).
 - `min` / `max` skip NaN on every CPU path and return NaN when all values are NaN. SIMD paths previously depended on the CPU architecture.
 - Out-of-core `count` on `u8`, `u16`, and `i16` no longer undercounts or panics, and out-of-core previews follow row-major order for tiled chunks.
 - `i32` sums on ARM64 keep full precision above 2^24, and `u64` sums on x86-64 handle values above `i64::MAX`.
+- Parallel reads, fold previews, and transforms now reject read plans with overlapping chunks before writing, and no longer create overlapping mutable references to their output (THI-917).
+- Parallel per-axis reductions keep accumulators only for the output cells each active chunk touches. They used to hold a full copy of the output for every chunk, which could exhaust memory (THI-914).
+- Integer `spill` export writes directly to the output file without building full copies in memory (THI-916).
+- `median`, `quantile`, `histogram`, `covariance`, and `correlation` over the memory budget now compute from the spill file for every dtype. Most of them used to load the whole selection back into memory. Filtered integer queries over budget now spill too and report `temp_spill_materialize` (THI-916).
 - `any_nan` / `any_inf` report the full `operation_element_count`, and `var` / `std` / `nan_std` of a single NaN or infinite value return NaN on every path.
 - Multiprocess distributed folds no longer fail when a worker's partial result holds NaN or infinity.
 - Reductions accept input byte slices at any alignment.
 - `median` and `quantile` skip NaN, which previously made their results unpredictable, and `quantile` interpolates correctly between infinite or very large values.
+- Queries with named axes or a standalone pipeline `write` step can now be serialized and saved to CLI history. History skips unreadable lines when listing and saving (THI-912).
+- Queries now reject unknown or mistyped operation options, such as a misspelled `axes` or a string `histogram.min`, and reject `spill` combined with a reduction. These were silently ignored before (THI-907).
 - `histogram` no longer counts NaN or values outside `min`/`max`, and no longer puts every value in the first bin when the range is smaller than about 2e-16.
 - `median`, `quantile`, and `histogram` use only the cells a filter keeps, including on integer datasets without a fill value.
 - `median`, `quantile`, `histogram`, `covariance`, and `correlation` now work on `f16`, `u32`, and `u64`.
 - GPU reductions include chunks that fell back to the CPU, follow the CPU rules for NaN and infinity, and return previews in row-major order. Multi-GPU `var` / `std` no longer panic.
+- `tetration-rocm` now runs on AMD GPUs through native HIP. It used to look for NVIDIA's CUDA libraries and crash. Without ROCm, queries fall back to the CPU. `rocm:multi` uses a single device for now (THI-925).
 - `transform` with an `execution.device` hint no longer panics.
 - Multiprocess distributed reads keep NaN and infinite values and apply `filter` / `label_filter`. Sharded folds refuse per-axis, `group_by`, and `window` reductions, which they had computed as one scalar, and resolve `null_count` fill from the dataset.
 - `nan_mean`, `nan_std`, `nan_count`, `inf_count`, and `null_count` now return correct results on the per-axis and windowed fold paths, and on the `f64`, `f16`, and integer scalar fold paths that previously returned NaN or 0.

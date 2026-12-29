@@ -722,7 +722,7 @@ pub struct QueryDocument {
     pub align: Option<AlignSpec>,
     /// Optional reduction over the logical selection.
     pub operation: Option<Operation>,
-    /// Optional export spill (`spill` wire key); not used with transform ops.
+    /// Optional export spill (`spill` wire key); not valid with a reduction or transform.
     pub output: Option<OutputHints>,
     /// Transform output routing (`write` wire key); see [`WriteHints`] and [`TransformMethod`].
     pub write: Option<WriteHints>,

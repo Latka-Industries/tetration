@@ -24,6 +24,8 @@ pub(crate) struct ImportPlan {
     pub zarr_array_rel: Option<String>,
     /// When importing Zarr: chunk files on disk are zstd-compressed (`bytes` + `zstd` codecs).
     pub zarr_zstd: bool,
+    /// When importing Zarr v3: chunk elements are big-endian and must be byte-swapped.
+    pub zarr_big_endian: bool,
     /// Zarr v2 chunk-key separator (`b'.'` or `b'/'`). `None` is a v3 `c/0/0` key.
     pub zarr_v2_sep: Option<u8>,
     /// Zarr on-disk chunk grid when [`Self::chunk_shape`] was retiled by `--chunk-mib`.
@@ -56,6 +58,8 @@ pub(crate) struct ImportTileRead<'a> {
     pub cf: Option<CfTransform>,
     /// Zarr source chunk grid when it differs from `chunk_shape`.
     pub zarr_source_chunks: Option<&'a [u64]>,
+    /// Zarr source elements are big-endian.
+    pub zarr_big_endian: bool,
 }
 
 impl ImportPlan {
@@ -75,6 +79,7 @@ impl ImportPlan {
             cf,
             zarr_array_rel: None,
             zarr_zstd: false,
+            zarr_big_endian: false,
             zarr_v2_sep: None,
             zarr_source_chunks: None,
             import_attrs: BTreeMap::new(),
@@ -124,6 +129,7 @@ impl ImportPlan {
             ndim: job.ndim,
             cf: self.cf,
             zarr_source_chunks: self.zarr_source_chunks.as_deref(),
+            zarr_big_endian: self.zarr_big_endian,
         }
     }
 }

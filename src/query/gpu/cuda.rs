@@ -1,79 +1,18 @@
-//! CUDA / `ROCm` scalar reductions via NVRTC + block tree reduce (`tetration-gpu` or `tetration-rocm`).
+//! CUDA scalar reductions via NVRTC + block tree reduce (`tetration-gpu`).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use cudarc::driver::{
-    CudaContext, CudaFunction, CudaSlice, CudaStream, LaunchConfig, PushKernelArg,
+    CudaContext, CudaFunction, CudaSlice, CudaStream, DriverError, LaunchConfig, PushKernelArg,
 };
 use cudarc::nvrtc::compile_ptx;
 
-use super::GPU_VRAM_BUFFER_FRACTION;
+use super::kernels::{BLOCK_THREADS, KERNEL_SRC, MAX_ELEMENTS, exceeds_budget, grid_dim};
 use crate::query::fold::reduction::{ReductionKind, ScalarReductionResult};
 
-const BLOCK_THREADS: u32 = 256;
-const PTX_SRC: &str = r#"
-extern "C" __global__ void block_reduce_sum(const float* in, float* out, int n) {
-    __shared__ float sdata[256];
-    int tid = threadIdx.x;
-    float acc = 0.f;
-    for (int i = blockIdx.x * blockDim.x + tid; i < n; i += blockDim.x * gridDim.x) {
-        acc += in[i];
-    }
-    sdata[tid] = acc;
-    __syncthreads();
-    for (int offset = blockDim.x / 2; offset > 0; offset >>= 1) {
-        if (tid < offset) {
-            sdata[tid] += sdata[tid + offset];
-        }
-        __syncthreads();
-    }
-    if (tid == 0) {
-        out[blockIdx.x] = sdata[0];
-    }
-}
-
-extern "C" __global__ void block_reduce_min(const float* in, float* out, int n) {
-    __shared__ float sdata[256];
-    int tid = threadIdx.x;
-    float acc = __int_as_float(0x7f800000);
-    for (int i = blockIdx.x * blockDim.x + tid; i < n; i += blockDim.x * gridDim.x) {
-        acc = fminf(acc, in[i]);
-    }
-    sdata[tid] = acc;
-    __syncthreads();
-    for (int offset = blockDim.x / 2; offset > 0; offset >>= 1) {
-        if (tid < offset) {
-            sdata[tid] = fminf(sdata[tid], sdata[tid + offset]);
-        }
-        __syncthreads();
-    }
-    if (tid == 0) {
-        out[blockIdx.x] = sdata[0];
-    }
-}
-
-extern "C" __global__ void block_reduce_max(const float* in, float* out, int n) {
-    __shared__ float sdata[256];
-    int tid = threadIdx.x;
-    float acc = -__int_as_float(0x7f800000);
-    for (int i = blockIdx.x * blockDim.x + tid; i < n; i += blockDim.x * gridDim.x) {
-        acc = fmaxf(acc, in[i]);
-    }
-    sdata[tid] = acc;
-    __syncthreads();
-    for (int offset = blockDim.x / 2; offset > 0; offset >>= 1) {
-        if (tid < offset) {
-            sdata[tid] = fmaxf(sdata[tid], sdata[tid + offset]);
-        }
-        __syncthreads();
-    }
-    if (tid == 0) {
-        out[blockIdx.x] = sdata[0];
-    }
-}
-"#;
+const MAX_DEVICES: usize = 16;
 
 struct GpuKernels {
     sum: CudaFunction,
@@ -86,16 +25,46 @@ struct GpuState {
     kernels: GpuKernels,
 }
 
+static LIBRARIES: OnceLock<Result<(), &'static str>> = OnceLock::new();
 static GPU_STATES: OnceLock<Mutex<HashMap<usize, GpuState>>> = OnceLock::new();
-
 static VISIBLE_DEVICES: OnceLock<usize> = OnceLock::new();
+
+/// Elements each device has reduced successfully, so tests can prove sharding.
+#[cfg(test)]
+pub(crate) static REDUCED_ELEMS: [std::sync::atomic::AtomicUsize; MAX_DEVICES] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; MAX_DEVICES];
+
+fn err(e: DriverError) -> String {
+    e.to_string()
+}
+
+/// `cudarc` panics on first use if a library is missing, so check for both up front.
+fn libraries() -> Result<(), &'static str> {
+    *LIBRARIES.get_or_init(|| {
+        // SAFETY: probing only loads and unloads the CUDA libraries.
+        let (driver, nvrtc) = unsafe {
+            (
+                cudarc::driver::sys::is_culib_present(),
+                cudarc::nvrtc::sys::is_culib_present(),
+            )
+        };
+        match (driver, nvrtc) {
+            (false, _) => Err("libcuda not found"),
+            (_, false) => Err("libnvrtc not found"),
+            _ => Ok(()),
+        }
+    })
+}
 
 /// Number of visible accelerator devices (cached probe).
 #[must_use]
 pub(crate) fn visible_device_count() -> usize {
     *VISIBLE_DEVICES.get_or_init(|| {
-        let n = (0..16).filter(|i| CudaContext::new(*i).is_ok()).count();
-        n.max(1)
+        libraries()
+            .ok()
+            .and_then(|()| CudaContext::device_count().ok())
+            .and_then(|n| usize::try_from(n).ok())
+            .map_or(0, |n| n.min(MAX_DEVICES))
     })
 }
 
@@ -103,8 +72,10 @@ fn with_gpu_state<R>(
     device_index: usize,
     f: impl FnOnce(&GpuState) -> Result<R, String>,
 ) -> Result<R, String> {
+    libraries()?;
     let map = GPU_STATES.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = map.lock().map_err(|_| "gpu_runtime_error".to_string())?;
+    // Entries are inserted only once fully built, so the map stays valid after a panic.
+    let mut guard = map.lock().unwrap_or_else(PoisonError::into_inner);
     if let Entry::Vacant(slot) = guard.entry(device_index) {
         slot.insert(init_gpu(device_index)?);
     }
@@ -115,40 +86,29 @@ fn with_gpu_state<R>(
 }
 
 fn init_gpu(device_index: usize) -> Result<GpuState, String> {
-    let ctx = CudaContext::new(device_index).map_err(|e| format!("{e}"))?;
-    let ptx = compile_ptx(PTX_SRC).map_err(|e| format!("{e}"))?;
-    let module = ctx.load_module(ptx).map_err(|e| format!("{e}"))?;
+    let ctx = CudaContext::new(device_index).map_err(err)?;
+    let ptx = compile_ptx(KERNEL_SRC).map_err(|e| e.to_string())?;
+    let module = ctx.load_module(ptx).map_err(err)?;
     let kernels = GpuKernels {
-        sum: module
-            .load_function("block_reduce_sum")
-            .map_err(|e| format!("{e}"))?,
-        min: module
-            .load_function("block_reduce_min")
-            .map_err(|e| format!("{e}"))?,
-        max: module
-            .load_function("block_reduce_max")
-            .map_err(|e| format!("{e}"))?,
+        sum: module.load_function("block_reduce_sum").map_err(err)?,
+        min: module.load_function("block_reduce_min").map_err(err)?,
+        max: module.load_function("block_reduce_max").map_err(err)?,
     };
     Ok(GpuState { ctx, kernels })
 }
 
-/// Best-effort device memory check before allocating the host→device buffer.
+fn free_memory(state: &GpuState) -> Result<usize, String> {
+    let (free, _total) = state.ctx.mem_get_info().map_err(err)?;
+    Ok(free)
+}
+
+/// Check that the device is usable and `logical_bytes` fits in its free memory.
 pub(crate) fn vram_check(device_index: usize, logical_bytes: usize) -> Result<(), &'static str> {
-    with_gpu_state(device_index, |state| {
-        let (_total, free) = state.ctx.mem_get_info().map_err(|e| format!("{e}"))?;
-        let limit = ((free as f64) * GPU_VRAM_BUFFER_FRACTION) as u64;
-        if u64::try_from(logical_bytes).is_ok_and(|b| b > limit) {
-            return Err("gpu_vram_exceeded".into());
-        }
-        Ok(())
-    })
-    .map_err(|e| {
-        if e == "gpu_vram_exceeded" {
-            "gpu_vram_exceeded"
-        } else {
-            "gpu_runtime_error"
-        }
-    })
+    let free = with_gpu_state(device_index, free_memory).map_err(|_| "gpu_runtime_error")?;
+    if exceeds_budget(logical_bytes, free) {
+        return Err("gpu_vram_exceeded");
+    }
+    Ok(())
 }
 
 pub(crate) fn reduce_f32_scalar(
@@ -157,120 +117,118 @@ pub(crate) fn reduce_f32_scalar(
     device_index: usize,
 ) -> Result<ScalarReductionResult, String> {
     let n = host.len();
+    let mut out = ScalarReductionResult::default_fields(n);
     if n == 0 {
-        return Ok(ScalarReductionResult {
-            element_count: 0,
-            ..ScalarReductionResult::default_fields(0)
-        });
+        return Ok(out);
     }
-    if matches!(kind, ReductionKind::Var | ReductionKind::Std) {
-        let var = super::host_f32_population_variance(host);
-        return Ok(ScalarReductionResult {
-            element_count: n,
-            var_scalar: Some(var),
-            std_scalar: if matches!(kind, ReductionKind::Std) {
-                Some(var.sqrt())
-            } else {
-                None
-            },
-            ..ScalarReductionResult::default_fields(n)
-        });
-    }
-    with_gpu_state(device_index, |state| {
-        let stream = state.ctx.default_stream();
-        let device_buf = stream.clone_htod(host).map_err(|e| format!("{e}"))?;
-
-        match kind {
-            ReductionKind::Count => Ok(ScalarReductionResult {
-                element_count: n,
-                ..ScalarReductionResult::default_fields(n)
-            }),
-            ReductionKind::Sum | ReductionKind::Mean => {
-                let sum = block_tree_reduce_f32(&stream, &state.kernels.sum, &device_buf, n)?;
-                let sum_f64 = f64::from(sum);
-                Ok(ScalarReductionResult {
-                    element_count: n,
-                    sum_scalar: Some(sum_f64),
-                    mean_scalar: if matches!(kind, ReductionKind::Mean) {
-                        Some(sum_f64 / n as f64)
-                    } else {
-                        None
-                    },
-                    ..ScalarReductionResult::default_fields(n)
-                })
-            }
-            ReductionKind::Min => {
-                let v = block_tree_reduce_f32(&stream, &state.kernels.min, &device_buf, n)?;
-                Ok(ScalarReductionResult {
-                    element_count: n,
-                    min_scalar: Some(f64::from(v)),
-                    ..ScalarReductionResult::default_fields(n)
-                })
-            }
-            ReductionKind::Max => {
-                let v = block_tree_reduce_f32(&stream, &state.kernels.max, &device_buf, n)?;
-                Ok(ScalarReductionResult {
-                    element_count: n,
-                    max_scalar: Some(f64::from(v)),
-                    ..ScalarReductionResult::default_fields(n)
-                })
-            }
-            _ => Err("gpu_unsupported_op".into()),
+    let run = |pick: fn(&GpuKernels) -> &CudaFunction| {
+        with_gpu_state(device_index, |state| {
+            reduce(&state.ctx.default_stream(), pick(&state.kernels), host)
+        })
+    };
+    match kind {
+        ReductionKind::Var | ReductionKind::Std => {
+            let var = super::host_f32_population_variance(host);
+            out.var_scalar = Some(var);
+            out.std_scalar = matches!(kind, ReductionKind::Std).then(|| var.sqrt());
+            return Ok(out);
         }
-    })
+        ReductionKind::Count => with_gpu_state(device_index, |_| Ok(()))?,
+        ReductionKind::Sum | ReductionKind::Mean => {
+            let sum = run(|k| &k.sum)?;
+            out.sum_scalar = Some(sum);
+            out.mean_scalar = matches!(kind, ReductionKind::Mean).then(|| sum / n as f64);
+        }
+        ReductionKind::Min => out.min_scalar = Some(run(|k| &k.min)?),
+        ReductionKind::Max => out.max_scalar = Some(run(|k| &k.max)?),
+        _ => return Err("gpu_unsupported_op".into()),
+    }
+    #[cfg(test)]
+    if let Some(count) = REDUCED_ELEMS.get(device_index) {
+        count.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(out)
 }
 
-fn block_tree_reduce_f32(
+/// Upload `host` once and reduce it in successive passes.
+fn reduce(stream: &Arc<CudaStream>, kernel: &CudaFunction, host: &[f32]) -> Result<f64, String> {
+    if host.len() > MAX_ELEMENTS {
+        return Err("gpu_length_overflow".into());
+    }
+    let mut current = stream.clone_htod(host).map_err(err)?;
+    while current.len() > 1 {
+        current = pass(stream, kernel, &current)?;
+    }
+    let first = stream.clone_dtoh(&current).map_err(err)?;
+    first
+        .first()
+        .map(|&v| f64::from(v))
+        .ok_or_else(|| "gpu_runtime_error".into())
+}
+
+/// One launch of `kernel` over `input`, producing one partial per block.
+fn pass(
     stream: &Arc<CudaStream>,
     kernel: &CudaFunction,
     input: &CudaSlice<f32>,
-    n: usize,
-) -> Result<f32, String> {
-    let mut current = input.clone();
-    let mut len = n;
-    loop {
-        if len == 0 {
-            return Ok(0.0);
-        }
-        if len == 1 {
-            let host = stream.clone_dtoh(&current).map_err(|e| format!("{e}"))?;
-            return Ok(host[0]);
-        }
-        let grid = grid_dim(len);
-        let partials = stream.alloc_zeros(grid).map_err(|e| format!("{e}"))?;
-        launch_block_reduce(stream, kernel, &current, &partials, len)?;
-        current = partials;
-        len = grid;
-    }
-}
-
-fn grid_dim(n: usize) -> usize {
-    let threads = BLOCK_THREADS as usize;
-    n.div_ceil(threads).max(1)
-}
-
-fn launch_block_reduce(
-    stream: &Arc<CudaStream>,
-    kernel: &CudaFunction,
-    input: &CudaSlice<f32>,
-    output: &CudaSlice<f32>,
-    n: usize,
-) -> Result<(), String> {
-    let grid = grid_dim(n);
+) -> Result<CudaSlice<f32>, String> {
+    let n = i32::try_from(input.len()).map_err(|_| "gpu_length_overflow")?;
+    let blocks = grid_dim(n.unsigned_abs());
+    let mut out = stream.alloc_zeros::<f32>(blocks as usize).map_err(err)?;
     let cfg = LaunchConfig {
-        grid_dim: (grid as u32, 1, 1),
+        grid_dim: (blocks, 1, 1),
         block_dim: (BLOCK_THREADS, 1, 1),
         shared_mem_bytes: 0,
     };
-    let n_i32 = i32::try_from(n).map_err(|_| "gpu_length_overflow".to_string())?;
+    // SAFETY: the arguments match `(const float*, float*, int)`, `input` holds `n`
+    // floats, and `out` holds one float per block.
     unsafe {
         stream
             .launch_builder(kernel)
             .arg(input)
-            .arg(output)
-            .arg(&n_i32)
+            .arg(&mut out)
+            .arg(&n)
             .launch(cfg)
-            .map_err(|e| format!("{e}"))?;
+            .map_err(err)?;
     }
-    stream.synchronize().map_err(|e| format!("{e}"))
+    stream.synchronize().map_err(err)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_device_is_an_error() {
+        assert_eq!(vram_check(4096, 0), Err("gpu_runtime_error"));
+        assert!(reduce_f32_scalar(&[1.0, 2.0], ReductionKind::Sum, 4096).is_err());
+    }
+
+    /// Run by the CUDA hardware test.
+    pub(crate) fn check_memory_limits() {
+        let (free, total) = with_gpu_state(0, |s| s.ctx.mem_get_info().map_err(err)).unwrap();
+        let stream = with_gpu_state(0, |s| Ok(s.ctx.default_stream())).unwrap();
+
+        // Occupy enough memory that a request which fit before must now be refused.
+        let request = (free / 2).min(1 << 30);
+        assert_eq!(vram_check(0, request), Ok(()));
+        let hog = stream.alloc_zeros::<u8>(free - request).unwrap();
+        stream.synchronize().unwrap();
+        assert_eq!(vram_check(0, request), Err("gpu_vram_exceeded"));
+
+        // A failed allocation is an error and leaves the device usable.
+        let failed = with_gpu_state(0, |s| {
+            s.ctx
+                .default_stream()
+                .alloc_zeros::<u8>(total * 2)
+                .map(drop)
+                .map_err(err)
+        });
+        assert!(failed.is_err());
+        drop(hog);
+        stream.synchronize().unwrap();
+        let sum = reduce_f32_scalar(&[1.0, 2.0, 3.0], ReductionKind::Sum, 0).unwrap();
+        assert_eq!(sum.sum_scalar, Some(6.0));
+    }
 }

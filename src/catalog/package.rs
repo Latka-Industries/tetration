@@ -32,6 +32,8 @@ const PUBLISHING_DIR: &str = "publishing";
 const PACKED_TET: &str = "packed.tet";
 const MANIFEST_FILE: &str = "MANIFEST.json";
 const HEARTBEAT_FILE: &str = "HEARTBEAT";
+/// Merge output inside `publishing/<G>/`, consumed by the seal.
+const MERGE_SCRATCH_FILE: &str = ".merge.tet.tmp";
 
 /// Open an existing `.tet.d` package, or create one (with missing parents) when `path` is absent.
 ///
@@ -305,7 +307,10 @@ impl TetPackage {
             }
             Err(e) => return Err(e.into()),
         }
-        touch_heartbeat(&dir)?;
+        if let Err(e) = touch_heartbeat(&dir) {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(e);
+        }
         Ok(dir)
     }
 
@@ -397,6 +402,37 @@ impl TetPackage {
         packed_tet: &Path,
         part_ids: Vec<String>,
     ) -> Result<(), CatalogError> {
+        self.stage_generation(generation, packed_tet, part_ids, false)?;
+        self.set_current(generation)
+    }
+
+    /// Take the publish lock for `generation`, let `build` write the image inside the lock
+    /// directory, then seal it. On error the lock and its contents are removed.
+    pub(crate) fn publish_locked(
+        &self,
+        generation: u64,
+        part_ids: Vec<String>,
+        build: impl FnOnce(&Path) -> Result<(), CatalogError>,
+    ) -> Result<(), CatalogError> {
+        let mut lock = PublishLockGuard {
+            dir: Some(self.begin_publish(generation)?),
+        };
+        let scratch = self.publishing_scratch(generation).join(MERGE_SCRATCH_FILE);
+        build(&scratch)?;
+        self.stage_generation(generation, &scratch, part_ids, true)?;
+        // The directory now lives under generations/; the lock path is no longer ours.
+        lock.dir = None;
+        self.set_current(generation)
+    }
+
+    /// Assemble `generations/<G>/` from the lock directory without flipping `CURRENT`.
+    fn stage_generation(
+        &self,
+        generation: u64,
+        packed_tet: &Path,
+        part_ids: Vec<String>,
+        consume_source: bool,
+    ) -> Result<(), CatalogError> {
         let lock_dir = self.publishing_scratch(generation);
         if !lock_dir.is_dir() {
             return Err(CatalogError::Package(
@@ -412,6 +448,9 @@ impl TetPackage {
         }
 
         let packed_bytes = fs::read(packed_tet)?;
+        if consume_source {
+            fs::remove_file(packed_tet)?;
+        }
         let staged_packed = lock_dir.join(PACKED_TET);
         fs::write(&staged_packed, &packed_bytes)?;
         // Embed zone (+ optional INDEX) into the sealed image; keep sidecars as mirrors.
@@ -446,7 +485,6 @@ impl TetPackage {
         let _ = fs::remove_file(lock_dir.join(HEARTBEAT_FILE));
 
         fs::rename(&lock_dir, &dest_dir)?;
-        self.set_current(generation)?;
         Ok(())
     }
 
@@ -722,6 +760,21 @@ impl TetPackage {
 
     fn publishing_scratch(&self, generation: u64) -> PathBuf {
         self.publishing_dir().join(format_generation_id(generation))
+    }
+}
+
+/// Removes a publish lock this caller created, unless disarmed after the seal moved it.
+///
+/// Unlike [`TetPackage::abort_publish`], this also works when the id equals `CURRENT`.
+struct PublishLockGuard {
+    dir: Option<PathBuf>,
+}
+
+impl Drop for PublishLockGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.dir {
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 }
 

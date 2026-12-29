@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::CatalogError;
-use super::append::{copy_stored_payload, merge_tet_files};
+use super::append::{copy_stored_payload, merge_labeled_tet_files};
+use super::merge_metadata::MetadataMerge;
 use super::package::{
     GenerationManifest, PACKAGE_PROTOCOL_VERSION, TetPackage, is_safe_path_segment, read_json,
     sha256_file_hex, write_json_atomic,
@@ -733,13 +734,27 @@ fn reject_schema_conflicts(
     Ok(())
 }
 
-/// Resolve `part_ids`, reject differing-byte overlaps, and check schema vs `CURRENT` (decision E).
+/// Reject metadata the multi-part merge would refuse (conflicts or exceeded limits).
+fn reject_unmergeable_metadata(frozen: &[(PathBuf, PartMeta)]) -> Result<(), CatalogError> {
+    if frozen.len() < 2 {
+        return Ok(());
+    }
+    let mut metadata = MetadataMerge::default();
+    for (dir, meta) in frozen {
+        let summary = TetFile::open(dir.join(meta.part_file_name()))?.summary()?;
+        metadata.add(&meta.part_id, &summary.datasets, summary.metadata)?;
+    }
+    metadata.finish().map(|_| ())
+}
+
+/// Resolve `part_ids`, reject differing-byte overlaps, check schema vs `CURRENT` (decision E),
+/// and check that dataset metadata from several parts can be merged.
 ///
 /// Does not seal or lock. Identical-byte overlaps are allowed (idempotent retry).
 ///
 /// # Errors
 ///
-/// Missing parts, differing claim overlap, schema conflict, or I/O.
+/// Missing parts, differing claim overlap, schema conflict, metadata conflict or limit, or I/O.
 pub fn validate_publish_parts(
     package: &TetPackage,
     generation: u64,
@@ -768,6 +783,7 @@ pub fn validate_publish_parts_with_options(
     reject_differing_claim_overlaps(&frozen)?;
     let replace: HashSet<String> = options.replace.iter().cloned().collect();
     reject_schema_conflicts(package, &frozen, &replace)?;
+    reject_unmergeable_metadata(&frozen)?;
     Ok((
         PublishValidation {
             generation,
@@ -777,7 +793,7 @@ pub fn validate_publish_parts_with_options(
     ))
 }
 
-/// Claim / schema checks only: no `publishing/` lock, no `packed.tet`, no `CURRENT` flip.
+/// Claim / schema / metadata checks only: no `publishing/` lock, no `packed.tet`, no `CURRENT` flip.
 ///
 /// # Errors
 ///
@@ -811,7 +827,12 @@ pub fn dry_run_publish_parts_with_options(
     Ok(validation)
 }
 
-/// Single committer: freeze `part_ids` → merge into `packed.tet` → seal generation `G`.
+/// Single committer: freeze `part_ids` → lock `publishing/<G>/` → merge into `packed.tet` →
+/// seal generation `G`.
+///
+/// The merge is built inside the lock directory. A publisher that loses the lock returns
+/// [`CatalogError::PublishLockHeld`] and changes nothing. A failure after taking the lock
+/// removes the lock and the partial build.
 ///
 /// Rejects differing overlaps and (by default) dtype/shape changes vs `CURRENT`. Does not GC
 /// staging. Crash before seal leaves `CURRENT` unchanged. Compact happens inside this step
@@ -819,7 +840,8 @@ pub fn dry_run_publish_parts_with_options(
 ///
 /// # Errors
 ///
-/// Missing parts, claim overlap, schema conflict, publish lock held, merge failure, or I/O.
+/// Missing parts, claim overlap, schema or metadata conflict, publish lock held, merge failure,
+/// or I/O.
 pub fn publish_parts(
     package: &TetPackage,
     generation: u64,
@@ -852,23 +874,9 @@ pub fn publish_parts_with_options(
         .collect();
     let path_refs: Vec<&Path> = part_paths.iter().map(PathBuf::as_path).collect();
 
-    let packed_tmp = package
-        .root()
-        .join(format!(".publish-{generation}.tet.tmp"));
-    // Best-effort cleanup if we fail after creating the temp.
-    let merge_result = merge_tet_files(&packed_tmp, &path_refs);
-    if let Err(e) = merge_result {
-        let _ = fs::remove_file(&packed_tmp);
-        return Err(e);
-    }
-
-    if let Err(e) = package.begin_publish(generation) {
-        let _ = fs::remove_file(&packed_tmp);
-        return Err(e);
-    }
-
-    let seal = package.seal_generation(generation, &packed_tmp, part_ids.to_vec());
-    let _ = fs::remove_file(&packed_tmp);
-    seal?;
+    // Lock before building so a second publisher for `G` stops without touching anything.
+    package.publish_locked(generation, part_ids.to_vec(), |scratch| {
+        merge_labeled_tet_files(scratch, &path_refs, part_ids)
+    })?;
     package.read_manifest(generation)
 }

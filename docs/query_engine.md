@@ -57,7 +57,7 @@ flowchart TD
     end
 ```
 
-**CLI mapping:** `tet query [QUERY]` reads **`.json` / `.toml`**, inline JSON/TOML, or stdin (`-` or omit). Format: file extension **`.json` / `.toml`**, else leading **`{`** → JSON, otherwise TOML ([`detect_query_input_format`](../src/query/document.rs)). Then `validate_query` and `plan_query_empty` or `plan_query_with_tet_mmap_ex`. **`-t PATH`** supplies the mmap; **`-x` / `--execute`** runs `build_execution_preview` and sets `raw_f32_preview_max` from **`--preview`** (alias **`--preview-f32`**): default **64** for **`--format full|json`**, **0** for **`stats|quiet|table|plan`** when omitted; explicit **`0`** with an **`operation`** skips preview arrays but still aggregates; explicit **`0`** with top-level **`"spill"`** (no reduction key) still runs **`mmap_spill`** export. **`--device`** overrides `execution.device` (needs **`-x`**). **`tet qhist`** still stores query JSON in the platform cache, not TOML.
+**CLI mapping:** `tet query [QUERY]` reads **`.json` / `.toml`**, inline JSON/TOML, or stdin (`-` or omit). Format: file extension **`.json` / `.toml`**, else leading **`{`** → JSON, otherwise TOML ([`detect_query_input_format`](../src/query/document.rs)). Then `validate_query` and `plan_query_empty` or `plan_query_with_tet_mmap_ex`. **`-t PATH`** supplies the mmap; **`-x` / `--execute`** runs `build_execution_preview` and sets `raw_f32_preview_max` from **`--preview`** (alias **`--preview-f32`**): default **64** for **`--format full|json`**, **0** for **`stats|quiet|table|plan`** when omitted; explicit **`0`** with an **`operation`** skips preview arrays but still aggregates; explicit **`0`** with top-level **`"spill"`** (no reduction key) still runs **`mmap_spill`** export. **`--device`** overrides `execution.device` (needs **`-x`**). **`tet qhist`** still stores query JSON in the platform cache, not TOML. Unreadable history lines are skipped when listing and dropped on the next save.
 
 Success stdout is formatted by [`format_query_response`](../src/query/cli/output/mod.rs) (presentation only — the in-memory [`QueryResponse`](../src/query/types/response.rs) is unchanged for embedders).
 
@@ -127,7 +127,7 @@ See also [`docs/roadmap.md`](roadmap.md) Phase 12 and [`docs/writer_protocol_v2.
 2. **GPU path (when routed)** — tier-A/B **`f32`** or **`f16`** (promoted to **`f32`** per chunk on device):
    - **Dense:** host **`f32`** materialize when the host-RAM gate allows, then block-reduce on device for **`sum`**, **`mean`**, **`min`**, **`max`**, **`count`** (`tetration-metal` / `tetration-gpu` / `tetration-rocm`).
    - **Streaming:** per-chunk decode + device partials + host merge ([`streaming_fold.rs`](../src/query/gpu/streaming_fold.rs)) when a full dense buffer does not fit; optional decode∥GPU pipeline when `chunk_count > 1`.
-   - **Multi-GPU:** `cuda:multi` / `rocm:multi` shard chunks across visible devices ([`multi.rs`](../src/query/gpu/multi.rs)).
+   - **Multi-GPU:** `cuda:multi` shards chunks across visible devices ([`multi.rs`](../src/query/gpu/multi.rs)). `rocm:multi` currently runs the streaming path on device 0.
    - **Host (`f64` SIMD):** population **`var`** / **`std`** (`ddof = 0`) — per-chunk on the streaming path; dense path uses host SIMD after materialize (GPU f32 sumsq was numerically wrong at ~10⁹ elements).
 3. **CPU streaming** — parallel chunk fold or out-of-core linear scan when GPU is not selected or falls back.
 
@@ -138,10 +138,10 @@ Preview JSON / **`stats`**: `device_requested`, `device_used`, `device_fallback_
 | Token             | Behavior                                                                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cpu`             | Always host streaming fold.                                                                                                                             |
-| `auto`            | Metal on macOS when `tetration-metal` enabled, else CUDA device 0 when `tetration-gpu` enabled, else CPU. Skips GPU below **64 MiB** logical selection. |
+| `auto`            | Metal on macOS when `tetration-metal` enabled, else CUDA or ROCm device 0 when enabled, else CPU. Skips GPU below **64 MiB** logical selection. |
 | `metal`           | Apple GPU when feature enabled; else CPU + `gpu_feature_disabled`.                                                                                      |
 | `cuda` / `cuda:N` | NVIDIA GPU when feature enabled; else CPU + `gpu_feature_disabled`.                                                                                     |
-| `rocm` / `rocm:N` | ROCm build (`tetration-rocm`); same CUDA/NVRTC kernel path today.                                                                                       |
+| `rocm` / `rocm:N` | AMD GPU _N_ through native HIP when `tetration-rocm` is enabled; CPU + `gpu_runtime_error` if ROCm or the device is missing.                                                                                       |
 
 CLI **`--device`** overrides query JSON `execution.device` (needs **`-x`**).
 
@@ -160,7 +160,7 @@ Constants: [`GPU_HOST_MATERIALIZE_RAM_FRACTION`](../src/query/device.rs), [`GPU_
 
 | `device_fallback_reason`        | Meaning                                                                                                                                       |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gpu_feature_disabled`          | Requested GPU but crate not built with `tetration-metal` / `tetration-gpu`.                                                                   |
+| `gpu_feature_disabled`          | Requested GPU but crate not built with `tetration-metal` / `tetration-gpu` / `tetration-rocm`.                                                                   |
 | `gpu_host_materialize_exceeded` | Dense host buffer over budget; engine may still use **streaming GPU fold** when GPU features are enabled (not an automatic CPU-only refusal). |
 | `auto_below_size_threshold`     | `auto` and logical selection &lt; 64 MiB.                                                                                                     |
 | `gpu_unsupported_dtype`         | Not dense **`f32`**.                                                                                                                          |
@@ -175,8 +175,10 @@ Runtime GPU failures (VRAM, decode, kernel) fall back to CPU with reasons such a
 ```bash
 cargo build --release --features tetration-metal   # macOS only (Metal dep is target-gated)
 cargo build --release --features tetration-gpu     # Linux/Windows + NVIDIA
-# tetration-rocm — same CUDA/NVRTC path today; mutually exclusive with tetration-gpu
+cargo build --release --features tetration-rocm    # Linux + AMD; mutually exclusive with tetration-gpu
 ```
+
+`tetration-rocm` builds without ROCm installed. At run time it loads `libamdhip64` and `libhiprtc` from the library path, `$ROCM_PATH/lib`, or `/opt/rocm/lib`, and compiles the same kernels CUDA uses.
 
 Default crate features do **not** link GPU backends. CI uses platform feature sets (not `--all-features` on Linux/Windows) — see [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 
@@ -194,16 +196,17 @@ Use **`mise run bench:cpu`** for apples-to-apples CPU timing; **`bench:metal`** 
 | Token                            | Meaning                                                                      |
 | -------------------------------- | ---------------------------------------------------------------------------- |
 | `cpu`                            | Host streaming fold only.                                                    |
-| `auto`                           | Metal (macOS) or CUDA device 0 when features enabled; skips GPU &lt; 64 MiB. |
+| `auto`                           | Metal (macOS), CUDA, or ROCm device 0 when features enabled; skips GPU &lt; 64 MiB. |
 | `metal`                          | Apple GPU.                                                                   |
 | `cuda` / `cuda:N`                | NVIDIA GPU _N_.                                                              |
 | `cuda:multi`                     | Shard chunks across all visible CUDA devices (Rayon + merge).                |
-| `rocm` / `rocm:N` / `rocm:multi` | ROCm build (`tetration-rocm`); same kernel path as CUDA today.               |
+| `rocm` / `rocm:N` / `rocm:multi` | AMD GPU _N_ through HIP; `rocm:multi` uses device 0 for now.               |
 
 Execution preview: `device_gpu_pipeline`, `device_gpu_multi`.
 
 ### Not implemented (Phase 10)
 
+- Sharding across several AMD GPUs.
 - GPU tier-C ops, dtypes other than **`f32`** / **`f16`** (promoted to `f32` on device).
 - Meaningful speedup over CPU streaming on unified-memory Macs for full-tensor tier-A/B ops (current architecture).
 
@@ -216,7 +219,7 @@ Write (once)  →  seal .tet  →  N readers (mmap, independent queries)
                                     │
                     CPU: parallel chunk fold / linear scan (today)
                     GPU: dense or streaming per-chunk partials
-                         cuda:multi / rocm:multi shard across devices
+                         cuda:multi shards across devices
 ```
 
 | Milestone                  | What                                                                                           | Unlocks                                                         |
@@ -224,7 +227,7 @@ Write (once)  →  seal .tet  →  N readers (mmap, independent queries)
 | **A — read-many contract** | Document + test sealed-file concurrent readers                                                 | Many CPU workers / hosts on one `.tet` without format changes   |
 | **B — streaming GPU fold** | Per-chunk decode + device partials ([`streaming_fold.rs`](../src/query/gpu/streaming_fold.rs)) | Large `f32` tier-A/B without full-RAM `vec![f32; n]` — **done** |
 | **C — overlap I/O**        | Decode ∥ GPU pipeline in [`streaming_fold.rs`](../src/query/gpu/streaming_fold.rs)             | Throughput — **done**                                           |
-| **D — multi-GPU**          | `cuda:multi` / `rocm:multi` chunk shards ([`multi.rs`](../src/query/gpu/multi.rs))             | Machine-scale throughput — **done**                             |
+| **D — multi-GPU**          | `cuda:multi` chunk shards ([`multi.rs`](../src/query/gpu/multi.rs))             | Machine-scale throughput — **done**                             |
 
 **A** does not require GPU. **B–D** reuse the CPU fold merge algebra on the host.
 
@@ -294,7 +297,7 @@ For [**tet-py**](https://github.com/Latka-Industries/tet-py) and other hosts tha
 
 **Budget preflight:** [`materialize_query_selection`](../src/query/embed_materialize.rs) resolves [`ExecutionBudget`](../src/query/engine/budget.rs) the same way as transform `write: ram` / CLI (query `execution.memory_budget_*` → TIDX header → percent of host RAM). If the logical selection exceeds the budget it returns [`TetError::Validation`](../src/query/types/error.rs) **before** decode (tet-py `read_numpy` inherits this). Use [`estimate_query_selection_bytes`](../src/query/embed_materialize.rs) when you only need the size.
 
-**Transform sidecar** (`write.target: sidecar`) is **not** exposed through `materialize_query_transform_ram` — use `execute_query_json` / `tet query -x` so the engine can draft a `.tet` in platform cache and publish beside the source. Requires a source `.tet` path (`-t` / `tet_path`) and an allowlisted destination (default: beside the source file). Sidecar pass-2 materializes the full transformed selection in RAM, then persists the draft through [`TetWriterSession`](../src/catalog/session.rs) (same writer stack as embedder create/commit) before [`publish_output_file`](../src/query/engine/spill_policy.rs) (no streaming sidecar yet). Routing/lineage live in [`transform/sidecar.rs`](../src/query/transform/sidecar.rs); the writer owns on-disk layout + footer.
+**Transform sidecar** (`write.target: sidecar`) is **not** exposed through `materialize_query_transform_ram` — use `execute_query_json` / `tet query -x` so the engine can draft a `.tet` in platform cache and publish beside the source. Requires a source `.tet` path (`-t` / `tet_path`) and an allowlisted destination (default: beside the source file). Sidecar pass-2 materializes the full transformed selection in RAM, then persists the draft through [`TetWriterSession`](../src/catalog/session.rs) (same writer stack as embedder create/commit) before [`publish_output_file`](../src/query/engine/spill_policy.rs) (no streaming sidecar yet). Routing/lineage live in [`transform/sidecar.rs`](../src/query/transform/sidecar.rs); the writer owns on-disk layout + footer. Coordinate labels in the sidecar follow the selection, including steps. When the selection is a subset, labels that cannot be matched to a source axis are left out, and labels found only by length move to an explicit axis key if keeping their name would make the match ambiguous.
 
 Tests: [`src/tests/embed_materialize.rs`](../src/tests/embed_materialize.rs).
 
@@ -320,16 +323,18 @@ Host RAM is read best-effort via **`utils::host_memory`** (Linux `MemAvailable`,
 | **`mmap_spill`**             | Top-level **`"spill": "path"`** and no reduction key                          | Full logical selection written row-major **dtype-native LE** to caller path; preview read from spilled file (one decode).                                                                |
 | **`transform_ram`**          | **`transform`** with **`write`**: `ram` or `switch` when selection ≤ budget   | Pass-1 fold stats, pass-2 element-wise transform; dense output in RAM; preview from transformed buffer.                                                                                  |
 | **`transform_spill`**        | Same transforms with **`write`**: `spill` or `switch` when selection > budget | Pass-1 stats in RAM, pass-2 writes transformed tensor to caller path or cache temp; preview mmap’d from spill file. **`switch` without `path`** is ephemeral ([`TempSpillFile`](../src/query/engine/spill_policy.rs)): deleted when the query ends, so `spill_f32_path` stays unset. Explicit `spill` / `path` remains a durable export. |
-| **`transform_sidecar`**      | **`write`**: `sidecar`                                                        | Pass-1 stats in RAM; pass-2 writes draft `.tet` in cache, publishes beside source via [`publish_file`](../src/utils/fs_device.rs); preview from transformed buffer.                      |
+| **`transform_sidecar`**      | **`write`**: `sidecar`                                                        | Pass-1 stats in RAM; pass-2 writes draft `.tet` in cache, publishes beside source via [`fs_device`](../src/utils/fs_device.rs);    preview from transformed buffer.                      |
 | **`capped_in_memory`**       | Preview-only (no `operation`, no spill) when logical size ≤ budget            | Capped materialize into dtype-matched preview arrays (`f32_preview`, `u8_preview`, …).                                                                                                   |
 
 When logical selection exceeds the budget and neither **`operation`** nor spill is requested, execution fails with a validation error suggesting a higher budget, an **`operation`**, or spill output.
 
 Capped preview allocates only `min(cap, logical)` elements in the dtype-appropriate preview field (not the full logical tensor). Full materialize (`max_elements: None`) still requires a buffer sized to the logical selection.
 
+**Spilled statistics** read the stored values straight from the temp file's mapping for every dtype, with no full `f64` copy in RAM. Scalar `median` and `quantile` reorder values inside that mapping. `histogram`, `covariance`, and `correlation` only read it. Per-axis ops gather the values for one output cell at a time; when that exceeds 8 MiB they use a second temp file beside the first. Filtered integer statistics over budget store their kept cells as `f64` in a temp file. Only the result, and for label `group_by` an index along each grouped axis, stays in RAM. `spill` export likewise writes every dtype, integers included, directly into the output mapping.
+
 ### Spill path allowlist
 
-Spill targets come from query JSON (`"spill": "…"`). **Relative paths** resolve against the **`.tet` file’s directory** (not shell cwd).
+Spill targets come from query JSON (`"spill": "…"`). **Relative paths** resolve against the **`.tet` file’s directory** (not shell cwd). A bare filename such as `-t data.tet` is treated like `./data.tet`, so that directory is the current one.
 
 Default allowed roots (via [`SpillPathAllowlist::default_for_tet`](../src/query/engine/spill_policy.rs), applied automatically with `--tet` + `--execute`):
 
@@ -344,7 +349,17 @@ Default allowed roots (via [`SpillPathAllowlist::default_for_tet`](../src/query/
 
 Example relative spill beside the dataset: `"spill": "slice.bin"` → next to `data.tet`. Example cache spill: `"spill": "/home/you/.cache/tetration/job-42.bin"` (or any path under an allowed root).
 
-**Transform `write.path`** (for `spill` or `sidecar`) uses the same allowlist and relative-to-`.tet`-parent resolution. **Sidecar drafts** are allocated under platform cache (`sidecar-draft-{pid}-{nanos}.tet`) before publish to the final path.
+**Transform `write.path`** (for `spill` or `sidecar`) uses the same allowlist and relative-to-`.tet`-parent resolution. **Sidecar drafts** are allocated under platform cache (`sidecar-draft-{pid}-{nanos}-{n}.tet`) before publish to the final path.
+
+**`.tet.d` packages:** when the source is a sealed `packed.tet` inside a package (the CLI and jobs resolve `-t demo.tet.d` to one), the directory **holding the package** replaces the `.tet` parent as both the default root and the base for relative paths. The automatic sidecar name uses the package name, so `demo.tet.d` gives `demo.zscore.tet` beside it.
+
+**Protected targets.** Even inside an allowed root, an output path is rejected when it:
+
+- is the source `.tet`, including another spelling of its path or a hard link to it;
+- lies anywhere inside a `.tet.d` package, which covers sealed generations, `CURRENT`, and `PROTOCOL`;
+- is a symlink, wherever that symlink points.
+
+Missing parent directories are created only for accepted paths. An unrelated existing file can still be replaced. Output is written to a new file in the same directory and renamed into place, so a failed write leaves the previous file intact.
 
 ### Adaptive fold I/O
 
@@ -386,6 +401,8 @@ flowchart TD
 ### Streaming fold performance
 
 **Behavior:** tier-A/B ops route through [`scalar_fold`](../src/query/dispatch.rs) when `memory_strategy` is **`streaming_fold`**. When [`use_parallel_fold`](../src/query/fold/parallel/mod.rs) is true, fold uses Rayon over disjoint chunks (partial [`ValueAccum`](../src/query/fold/reduction/value_accum.rs) + `merge_from`). When **`fold_linear_scan`** is true, fold uses [`fold_read_plan_scalar_linear`](../src/query/fold/linear_scan.rs) instead — single-threaded byte stream, no per-chunk mmap fan-out.
+
+Parallel per-axis folds process chunks in small batches sized to the worker count. Each chunk keeps accumulators only for the output cells it touches, and batches merge into a single output array in plan order. Under label `group_by` a chunk keeps a full accumulator array, and fewer chunks run at once so this extra state stays near 64 MiB.
 
 So a full-file scalar op still **reads every payload byte once** and **touches every element** for the accumulator. Wall time is dominated by **page-cache / disk bandwidth** and CPU over the selection when out-of-core, or **memory bandwidth + cores** when in-core.
 
@@ -518,6 +535,7 @@ Each **query document** names **one dataset** in the `.tet` file (`"dataset": "t
 
 - **One value per position** along an axis — e.g. every row’s timestamp, every column’s variable name, every station id.
 - **Query use (shipped):** `selection[].start_label` / `stop_label` resolve to axis indices at plan time when footer `coords` exist (axis key = `dim_names[d]` or `"d"`). Cell-value **`filter`** is a separate top-level key. **`group_by`** array form (0.4.2) partitions by dimension name / axis index. **`group_by` labels form** (0.6.2) `{ "by": "labels", "axes": [...] }` collapses repeated coordinate-label values.
+- **Lookup:** `selection`, `label_filter`, label `group_by`, and `align` all find an axis's labels by `dim_names[d]`, then `"d"`, then a single unclaimed entry of the same length. `selection`, `label_filter`, and label `group_by` reject a label list whose length differs from the axis extent.
 - **Size:** O(`shape[d]`) — may be stored inline, as attrs, or as a separate 1D array/dataset in the file.
 
 ### What labels do _not_ imply
@@ -562,18 +580,22 @@ The wire format is **flat**: one top-level reduction key per document (`mean`, `
 | `"group_by": {"by":"labels","axes":["col"]}, "sum": []`          | One sum per distinct `col` coordinate label (0.6.2). Repeated labels collapse. Requires footer `coords` on those axes (fail closed if missing). `group_count` is the product of distinct-label counts. Closed keys only (`by` / `axes`); `by` must be `labels`. |
 | `"window": {"axis":"time","size":3,"mode":"bins"}, "sum": []` | Windowed reduction along one named axis. `mode` is `bins` (non-overlapping chunks of `size`) or `rolling` (length-`size`, stride `step`). Optional closed keys: `pad` (`none`/`0`/`nan`/`fill`), `step` (rolling only; default 1), `align` (`start`/`end`; short-bin side, or rolling overhang under pad), `min_count` (NaN unless enough real cells). Empty reduction axes mean reduce only within each window along that axis (other axes kept). Example: extent 5, `size` 2, `bins` → `window_count` 3; same inputs with `rolling` → `window_count` 4. Docs teach **bins** / **rolling** only (not tumbling/sliding). Not a join / SQL `OVER`. Not valid with `group_by`, `transform`, covariance/correlation, or tier-C materialize ops. All wire dtypes (0.6.3). |
 | `"align": {"with":"b","axes":["time","lat"]}` | Alignment check between `dataset` and a second catalog name on the listed axes (0.6.1). Reports whether extents / dim names / coordinate labels agree via `execution.alignment` (mismatch is structured, not silent). Not a join or new array. Closed keys only (`with` / `axes`). Mutually exclusive with selection / filter / group_by / window / reduction / pipeline / spill / write. |
-| `"pipeline": [{"select":[{},{}]}, {"group_by":["1"],"sum":[]}]` | Ordered steps lowered onto the flat document: `select`, `filter`, one reduction (`group_by` or `window` optional), then `spill` or `write`. Repeats, unknown steps, and out-of-order stages fail. Maximum eight steps. Cannot be combined with those keys at the top level. |
+| `"pipeline": [{"select":[{},{}]}, {"group_by":["1"],"sum":[]}]` | Ordered steps lowered onto the flat document: `select`, `filter`, one reduction (`group_by` or `window` optional), then `spill` (only without a reduction) or `write`. Repeats, unknown steps, and out-of-order stages fail. Maximum eight steps. Cannot be combined with those keys at the top level. |
 | `"covariance": { "axis": 0 }` / `"correlation": 0`               | Rank-2 only; `axis` = observation dimension; `operation_*_order` = variable count                                                                                                                                                                                                                                                                               |
 | `"transform": { "method": "zscore", "axis": 0 }`                 | Shape-preserving transform; methods: `zscore`, `minmax`, `l1`, `l2`, `center`, `scale`, `log1p`, `sqrt`, `softmax`; pass-1 stats in `operation_*` / `operation_reduced_*`; div-by-zero → **NaN** with `transform_div_by_zero_*` warnings                                                                                                                        |
 | `"nan_mean": []` / `"nan_std": []`                               | Mean/std over finite elements (NaN-skipping); results in `operation_nan_mean` / `operation_nan_std` (or `operation_reduced_nan_*`)                                                                                                                                                                                                                              |
 | `"write": "switch"` / `{ "target": "spill", "path": "out.bin" }` | Transform output routing (`ram`, `spill`, `switch`, **`sidecar`**). Sidecar: draft `.tet` in cache → publish beside source (`fs_device` rename/copy). Auto filename `{stem}.{method}[.{timestamp}].tet` (timestamp default **true**); catalog dataset `{source}-{method}`; footer `history` row `op: transform`. Mutually exclusive with top-level **`spill`**. |
 | `"execution": { "memory_budget_percent": 40 }`                   | **40%** of host RAM (`memory_budget_percent_bps` = 4000 internally)                                                                                                                                                                                                                                                                                             |
 | `"execution": { "fold_parallel": false }`                        | Force sequential chunk visits (not linear scan); default is policy-driven                                                                                                                                                                                                                                                                                       |
-| `"spill": "slice.bin"`                                           | Full logical tensor export beside the `.tet` parent (allowlist applies)                                                                                                                                                                                                                                                                                         |
+| `"spill": "slice.bin"`                                           | Full logical tensor export beside the `.tet` parent (allowlist applies). Cannot be combined with a reduction or `transform`.                                                                                                                                                                                                                                                                                         |
 
 `memory_budget_percent_bps` is still accepted in JSON for embedders; serialization prefers **`memory_budget_percent`**. Nested `"output": { … }` is rejected (use **`spill`**). Axis specs accept **non-negative decimals** (`0`) or **dimension names** (`"time"`) when `dim_names` is in footer metadata — see [Dimension names vs coordinate labels](#dimension-names-vs-coordinate-labels).
 
-At most **one** reduction key per document. Unknown top-level fields are rejected (`deny_unknown_fields` style in [`parse_query_value`](../src/query/document_wire.rs)).
+Serializing a parsed `QueryDocument` to JSON and parsing it again yields the same document. Dimension names stay strings, and an explicit `"write": "switch"` or `"execution": {}` is kept.
+
+At most **one** reduction key per document. Unknown top-level fields are rejected (`deny_unknown_fields` style in [`parse_query_value`](../src/query/document_wire/parse.rs)).
+
+Operation objects accept only their own options plus one of `axis` or `axes`: `q` for `quantile`; `bins`, `min`, and `max` for `histogram`; `fill` for `null_count`; `method` for `transform`. Other operations accept only `axis` or `axes`. Unknown options, both `axis` and `axes` together, and values of the wrong type (including `null`) are rejected. `q`, `min`, `max`, and `fill` must be finite numbers, so TOML `nan` and `inf` are rejected too.
 
 ### TOML examples
 
@@ -708,10 +730,21 @@ Auto filename when `path` is omitted: `{stem}.{method}[.{UTC timestamp}].tet` (`
 - **Preview only** (no `operation`, no spill) — **`capped_in_memory`** when logical size ≤ budget.
 - **Streaming ops** (`sum`, `mean`, …) — **`streaming_fold`**: scalar (empty axis list) via **`fold_read_plan_scalar_operation`**; partial axes via **`fold_read_plan_partial_operation`**. Preview is the first `n` logical values in dtype-matched preview arrays (`f32_preview`, `u8_preview`, …) when `raw_f32_preview_max > 0`.
 - **Materialize-required ops** (`median`, `quantile`, `histogram`) — **`in_memory_materialize`** when logical size ≤ budget; **`temp_spill_materialize`** when over budget (engine temp file under cache allowlist, removed after the op). Requires `--tet` (or explicit **`SpillPathAllowlist`**) so temp paths are allowed.
-- **Export spill** — **`mmap_spill`** when **`spill`** is set and no reduction key. Preview is read from the spilled file (single full decode; dtype-native bytes).
+- **Export spill** — **`mmap_spill`** when **`spill`** is set; `validate_query` rejects it alongside a reduction key. Preview is read from the spilled file (single full decode; dtype-native bytes).
 - **Transform** — **`transform_ram`** when logical size ≤ budget; **`transform_spill`** when over budget or `write.target = spill`; **`transform_sidecar`** when `write.target = sidecar` (draft in cache → publish `.tet` beside source). Pass-1 fold stats in `operation_*`; pass-2 output in RAM, spill path, or sidecar file (`f32`/`f64` only).
 
 Supported dtypes: wire tags in [`DATASET_DTYPE_TAG_V1`](../src/catalog/mod.rs) — see table above and [`layout_v1.md`](layout_v1.md). Tier-A/B aggregates promote integers to **`f64`** in `operation_*`. The preview cap does **not** truncate `operation_*` aggregates.
+
+### Window edges
+
+| `mode` | `align` | Placement |
+| ------ | ------- | --------- |
+| `bins` | `start` | Bins start at 0. A short last bin is padded on the right. |
+| `bins` | `end` | The last bin ends with the axis. A short first bin is padded on the left. |
+| `rolling` | `start` | Without padding, only full windows. With padding, the first window overhangs the left edge and holds one real cell; windows advance by `step` while their end stays on the axis. |
+| `rolling` | `end` | Requires padding. The first window starts at 0; windows advance by `step` while their start stays on the axis, and may overhang the right edge. |
+
+`arg_min` and `arg_max` return a position inside the window. Padded windows count pad slots, so with one left pad slot the first real cell is at index 1. An unpadded short bin counts from its first real cell. Ties go to the lowest index.
 
 ## Operations roadmap (planned)
 
@@ -753,7 +786,7 @@ See [README — Library use](../README.md#library-use) and Phase 9 notes in this
 | **`nan_count`**              | A/B            | Count of NaN elements; complements **`any_nan`** (boolean).                                                                   |
 | **`inf_count`**              | A/B            | Count of ±infinity; complements **`any_inf`** (boolean).                                                                      |
 | **`any_inf`**                | A/B            | True when any element is ±infinity (float/`f16`; integers contribute false).                                                  |
-| **`null_count`**             | A/B            | Fill from query `fill` or footer attrs (`_FillValue`, `missing_value`, `fill_value`).                                         |
+| **`null_count`**             | A/B            | Fill from query `fill` or footer attrs (`_FillValue`, `missing_value`, `fill_value`). CF-decoded imports store NaN and have no active fill; use `nan_count`. |
 | **Related QC counts**        | A/B            | Deferred — e.g. `finite_count`.                                                                                               |
 | **Histogram `min` / `max`**  | C              | **Done** — caller-supplied bin edges on scalar histogram (both required when either set).                                     |
 | **Covariance / correlation** | C              | **Done** — rank-2; `axis` = observation dimension (`operation_covariance` / `operation_correlation` row-major `order×order`). |
@@ -823,7 +856,7 @@ The **dataset name** and **operation axis labels** in JSON are echoed in respons
 Implemented in [`document.rs`](../src/query/document.rs) and planning:
 
 1. **Typed `serde` deserialization** — JSON maps into fixed structs/enums ([`QueryDocument`](../src/query/types/document.rs), [`Operation`](../src/query/types/document.rs)); there is no dynamic “operation name → callback” table fed by arbitrary strings.
-2. **Closed `operation` enum** — Only the v1 ops listed above deserialize; unknown tags fail at parse time.
+2. **Closed `operation` enum** — Only the v1 ops listed above deserialize; unknown tags, unknown operation options, and mistyped option values fail at parse time.
 3. **Axis tokens restricted** — `operation.axes` entries must be non-empty **ASCII decimal** indices (e.g. `"0"`) or **dimension names** (e.g. `"time"`); arbitrary expressions and coordinate values are rejected ([`validate_operation_axis_token`](../src/query/document.rs)).
 4. **Slice sanity** — `step != 0`; when both `start` and `stop` are set, `start < stop`.
 5. **Non-empty `dataset`** — Whitespace-only names rejected.
@@ -897,8 +930,8 @@ Implemented in [`document.rs`](../src/query/document.rs) and planning:
 
 ## Intentional gaps (v1)
 
-- Direct callers can still use **`materialize_read_plan_f32_le`** / **`_f64_le`** (always sequential) or **`_parallel`** twins; execution picks parallel decode/fold per `FoldIoPolicy` (see [Adaptive fold I/O](#adaptive-fold-io)).
+- Direct callers can still use **`materialize_read_plan_f32_le`** / **`_f64_le`** (always sequential) or **`_parallel`** twins; execution picks parallel decode/fold per `FoldIoPolicy` (see [Adaptive fold I/O](#adaptive-fold-io)). The `_parallel` functions return an error, before writing anything, when a hand-built plan repeats a `chunk_index` or has a logical shape too small for its selection.
 - Cell-value **`filter`** skips impossible chunks via zone maps (`zone_filter_skipped_chunks`). An exact `eq` whose literal encodes as one raw value can then drop more of those chunks via optional value postings (`index_filter_skipped_chunks`) when the generation manifest says the index is present and the blob hashes. Ranges, `ne`, null tests, inexact literals, and a missing or unknown index stay on zone maps. The same predicate then applies to cells inside kept chunks. Folds accumulate only matches. Materialize and transform stay **dense** (same shape): non-matches are NaN for floats, or the dataset fill for integers. Integer materialize under `filter` without `_FillValue` / `missing_value` / `fill_value` is refused. **`group_by`** array form (0.4.2) partitions by dimension name; **`group_by` labels form** (0.6.2) collapses repeated coordinate labels. Both stream tier-A/B folds. **`operation.axes`** accepts decimal indices or **dimension names** (`dim_names`), not coordinate values — see [Dimension names vs coordinate labels](#dimension-names-vs-coordinate-labels).
-- Spill path must lie under default roots (canonical **`.tet` parent** and descendants + platform `…/tetration` cache dirs) or `--spill-allow`; relative **`"spill"`** paths resolve against the **`.tet` directory** (not shell cwd).
+- Spill path must lie under default roots (canonical **`.tet` parent** and descendants + platform `…/tetration` cache dirs) or `--spill-allow`; relative **`"spill"`** paths resolve against the **`.tet` directory** (not shell cwd), or the directory holding a `.tet.d` package. The source file, package contents, and symlink targets are refused ([details](#spill-path-allowlist)).
 - Integer and narrow float dtypes (`u8`–`u64`, `f16`) are supported in writers, convert, and query execution (tier-A/B aggregates promote to `f64` for fold paths).
 - Query hardening (JSON and TOML): byte size, depth, `deny_unknown_fields`, and string/rank caps via **`QueryLimits`**; spill path policy via **`SpillPathAllowlist`** (see [JSON security](#json-security-input-and-output)).

@@ -81,7 +81,7 @@ macro_rules! define_int_materialize {
                 plan.logical_element_count,
                 $le_mod::bytes_from_elem_count,
             )?;
-            spill_read_plan_int_le_impl(mmap, plan, path, byte_len, $scatter_seq)
+            spill_read_plan_int_le_impl::<$elem>(mmap, plan, path, byte_len)
         }
 
         pub(crate) fn $into_vec_fn(

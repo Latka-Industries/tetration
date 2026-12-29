@@ -47,7 +47,8 @@ Re-exported from [`prelude`](../lib.rs).
 | `embed_materialize.rs` | Dense tensor export for embedders (no preview cap)             |
 | `dispatch.rs`          | Dtype-specific dispatch: materialize vs fold vs spill          |
 | `device.rs`            | `execution.device` routing (`cpu`, `cuda`, `metal`, `auto`, …) |
-| `resolve_selection.rs` | Index/coord-label selection → logical ranges                   |
+| `resolve_selection.rs` | Index/coord-label selection → logical ranges; label count must match the axis |
+| `align.rs`             | Axis alignment checks using the same coord lookup              |
 | `resolve_axes.rs`      | Named axis slices                                              |
 
 ## Submodules

@@ -305,3 +305,125 @@ fn schema_change_with_replace_publishes_g_plus_one() {
     let g2 = pkg.open_current().unwrap().summary().unwrap();
     assert_eq!(g2.datasets[0].shape, vec![4]);
 }
+
+fn dir_names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn losing_publisher_leaves_lock_holder_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = TetPackage::create(dir.path().join("held.tet.d")).unwrap();
+    seal_named(&pkg, "s0", "a", "left", &[1.0, 2.0]);
+    seal_named(&pkg, "s1", "b", "right", &[3.0, 4.0]);
+
+    // Another publisher holds G=1 mid-build. The root file is where older versions built.
+    let lock = pkg.begin_publish(1).unwrap();
+    let held = lock.join("packed.tet");
+    fs::copy(pkg.staging_dir().join("s0").join("part-a.tet"), &held).unwrap();
+    let held_bytes = fs::read(&held).unwrap();
+    let legacy_tmp = pkg.root().join(".publish-1.tet.tmp");
+    fs::write(&legacy_tmp, b"in progress").unwrap();
+    let root_before = dir_names(pkg.root());
+
+    for ids in [vec!["b".to_owned()], vec!["a".to_owned(), "b".to_owned()]] {
+        let err = publish_parts(&pkg, 1, &ids).unwrap_err();
+        assert!(
+            matches!(err, crate::catalog::CatalogError::PublishLockHeld(1)),
+            "{err:?}"
+        );
+        assert_eq!(fs::read(&held).unwrap(), held_bytes);
+        assert_eq!(fs::read(&legacy_tmp).unwrap(), b"in progress");
+        assert_eq!(dir_names(pkg.root()), root_before);
+    }
+
+    pkg.seal_generation(1, &held, vec!["a".into()]).unwrap();
+    let summary = pkg.open_current().unwrap().summary().unwrap();
+    assert_eq!(summary.datasets[0].name, "left");
+}
+
+#[test]
+fn failed_publish_releases_lock_and_temp_files() {
+    let (_dir, root, pkg) = published_single("cleanup");
+    let root_before = dir_names(&root);
+    let g1 = fs::read(pkg.packed_tet_path(1)).unwrap();
+
+    // Reusing CURRENT's id fails at seal.
+    let err = publish_parts(&pkg, 1, &["only".into()]).unwrap_err();
+    assert!(
+        matches!(err, crate::catalog::CatalogError::PackagePathExists(_)),
+        "{err:?}"
+    );
+    assert!(dir_names(&pkg.publishing_dir()).is_empty());
+    assert_eq!(dir_names(&root), root_before);
+    assert_eq!(fs::read(pkg.packed_tet_path(1)).unwrap(), g1);
+    assert_current_is_a(&pkg);
+
+    // Disjoint claims over differing bytes pass validation and fail in the merge.
+    for (part, value, range) in [("x", 1.0, [0, 1]), ("y", 9.0, [1, 2])] {
+        let mut w = TetShardWriter::create(&pkg, part, part).unwrap();
+        let ds = TetDatasetWrite::f32_row_major("t", &[2], &[1], f32_le(&[value, value])).unwrap();
+        let claim = crate::catalog::DatasetClaim::ranges("t", ds.dtype, &[2], &[1], vec![range]);
+        w.push_dataset_with_claim(ds, claim).unwrap();
+        w.seal().unwrap();
+    }
+    let ids = ["x".to_owned(), "y".to_owned()];
+    dry_run_publish_parts(&pkg, 2, &ids).unwrap();
+    assert!(publish_parts(&pkg, 2, &ids).is_err());
+    assert!(dir_names(&pkg.publishing_dir()).is_empty());
+    assert_eq!(dir_names(&root), root_before);
+
+    publish_parts(&pkg, 2, &["x".into(), "only".into()]).unwrap();
+    assert!(dir_names(&pkg.publishing_dir()).is_empty());
+    assert_eq!(dir_names(&root), root_before);
+    assert_eq!(
+        dir_names(&pkg.generation_dir(2)),
+        ["INDEX.json", "MANIFEST.json", "ZONE.json", "packed.tet"]
+    );
+}
+
+#[test]
+fn concurrent_publishers_seal_only_the_winners_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = TetPackage::create(dir.path().join("race.tet.d")).unwrap();
+    let parts = ["p0", "p1", "p2", "p3"];
+    for part in parts {
+        seal_named(&pkg, part, part, part, &[1.0, 2.0]);
+    }
+    for generation in 1..=5 {
+        let barrier = std::sync::Barrier::new(parts.len());
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = parts
+                .iter()
+                .map(|part| {
+                    let (pkg, barrier) = (&pkg, &barrier);
+                    scope.spawn(move || {
+                        barrier.wait();
+                        publish_parts(pkg, generation, &[(*part).to_owned()])
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let mut winners = Vec::new();
+        for result in results {
+            match result {
+                Ok(manifest) => winners.push(manifest),
+                Err(crate::catalog::CatalogError::PublishLockHeld(_))
+                | Err(crate::catalog::CatalogError::PackagePathExists(_)) => {}
+                Err(other) => panic!("unexpected publish error: {other:?}"),
+            }
+        }
+        assert_eq!(winners.len(), 1);
+        let manifest = pkg.read_manifest(generation).unwrap();
+        assert_eq!(manifest, winners[0]);
+        let summary = pkg.open_generation(generation).unwrap().summary().unwrap();
+        assert_eq!(summary.datasets[0].name, manifest.part_ids[0]);
+        assert!(dir_names(&pkg.publishing_dir()).is_empty());
+    }
+}

@@ -56,7 +56,8 @@ impl HistorySettings {
         platform_tetration_cache_dir().map(|dir| dir.join(&self.history_file_name))
     }
 
-    /// Append a successful query; trims oldest rows to [`Self::cli_query_max`]. Best-effort.
+    /// Append a successful query; trims oldest rows to [`Self::cli_query_max`] and drops
+    /// unreadable rows. Best-effort.
     ///
     /// # Errors
     ///
@@ -102,14 +103,14 @@ impl HistorySettings {
         write_entries(&path, &entries)
     }
 
-    /// List recent queries (newest first). Missing file → empty vec.
+    /// List recent queries (newest first). Missing file → empty vec. Unreadable rows are skipped.
     ///
     /// When `all` is true, returns every retained row that matches `filter` (up to
     /// [`Self::cli_query_max`] on disk). Otherwise returns at most `limit` matching rows.
     ///
     /// # Errors
     ///
-    /// Returns I/O or JSON errors when the history file cannot be read.
+    /// Returns I/O errors when the history file cannot be read.
     pub fn list(
         &self,
         limit: usize,
@@ -130,7 +131,7 @@ impl HistorySettings {
     ///
     /// # Errors
     ///
-    /// Returns I/O or JSON errors when the file cannot be read. Returns
+    /// Returns I/O errors when the file cannot be read. Returns
     /// [`io::ErrorKind::NotFound`] when the index is out of range or history is empty.
     pub fn get(
         &self,
@@ -514,22 +515,12 @@ fn read_entries(path: &Path) -> io::Result<Vec<CliQueryHistoryEntry>> {
     if !path.is_file() {
         return Ok(Vec::new());
     }
-    let raw = fs::read_to_string(path)?;
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let entry: CliQueryHistoryEntry = serde_json::from_str(line).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("query history parse: {e}"),
-            )
-        })?;
-        out.push(entry);
-    }
-    Ok(out)
+    let raw = fs::read(path)?;
+    // Skip blank, truncated, or no longer parseable rows so one bad line cannot block the rest.
+    Ok(raw
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect())
 }
 
 fn write_entries(path: &Path, entries: &[CliQueryHistoryEntry]) -> io::Result<()> {

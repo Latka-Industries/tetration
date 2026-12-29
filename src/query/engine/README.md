@@ -11,6 +11,8 @@ Glue between planning, materialization, folding, transforms, and spill export. P
 | `budget.rs`       | `ExecutionBudget`, `MemoryStrategy` (in-core vs spill vs streaming)        |
 | `spill_policy.rs` | Temp spill files, sidecar draft paths, path allowlist (`--spill-allow`)    |
 
+`spill_policy.rs` rejects output paths outside the allowed roots, the source `.tet` (hard links included), anything inside a `.tet.d` package, and symlinks. It creates missing parent directories only after those checks. For a source inside a package, the default root and relative base are the directory holding the package. A bare `.tet` filename resolves against the current directory. `run.rs` adds `tet_path` as a protected source to caller-supplied allowlists.
+
 ## Memory strategies
 
 | Strategy                                                  | When                             |
@@ -20,6 +22,8 @@ Glue between planning, materialization, folding, transforms, and spill export. P
 | `mmap_spill`                                              | Top-level `spill` export         |
 | `transform_ram` / `transform_spill` / `transform_sidecar` | `transform` with `write` routing |
 | `capped_in_memory`                                        | Preview-only execute             |
+
+`temp_spill_materialize` covers every tier-C op over budget, including filtered integer queries, and computes from the spill mapping.
 
 See [`docs/query_engine.md`](../../../docs/query_engine.md#memory-budget-and-execution-strategies).
 

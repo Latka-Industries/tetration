@@ -104,11 +104,13 @@ Quiet and table output also cover `covariance` / `correlation` matrices and `ali
 tet query '{"dataset":"temperature","transform":{"method":"zscore"},"write":{"target":"sidecar","timestamp":false}}' -t data.tet -x -q
 ```
 
+For a `.tet.d` package, relative output paths and default sidecars resolve in the directory holding the package, and the default sidecar uses the package name as `{stem}`. Output paths that name the source file, anything inside a package, or a symlink are rejected ([spill path allowlist](query_engine.md#spill-path-allowlist)).
+
 See [query engine — transform sidecar](query_engine.md#embedder-dense-export) and [JSON examples](query_engine.md#json-examples).
 
 ## `tet qhist`
 
-Stored under the platform cache (`query_history.jsonl`), not in the `.tet` file. Env: `TET_NO_QUERY_HISTORY`, `TET_QUERY_HISTORY_FILE`, `TET_QUERY_HISTORY_MAX`. Details: [query engine — end-to-end flow](query_engine.md#end-to-end-flow) (`tet qhist`); roadmap row under [operations](query_engine.md#operations-roadmap-planned).
+Stored under the platform cache (`query_history.jsonl`), not in the `.tet` file. Env: `TET_NO_QUERY_HISTORY`, `TET_QUERY_HISTORY_FILE`, `TET_QUERY_HISTORY_MAX`. Lines that cannot be parsed are skipped when listing and dropped the next time a query is saved. Details: [query engine — end-to-end flow](query_engine.md#end-to-end-flow) (`tet qhist`); roadmap row under [operations](query_engine.md#operations-roadmap-planned).
 
 | Subcommand / flag                                                | Effect                                                                                                              |
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -164,7 +166,7 @@ Convert **auto-embeds** zone maps + optional secondary indexes into the output `
 
 ## `tet index`
 
-(Re)build or drop embedded ZONE/INDEX spills on a sealed standalone `.tet`. Convert and writer commit already embed; use this for older bare files or a no-pushdown baseline.
+(Re)build or drop embedded ZONE/INDEX spills on a sealed standalone `.tet`. Convert and writer commit already embed; use this for older bare files or a no-pushdown baseline. Also run it on files with a fill value that `TetWriterSession::commit_with_fill` created in 0.8.3 or earlier ([why](embedded_indexes.md#rebuilding-zones-from-older-streaming-writes)).
 
 | Flag / arg | Effect |
 | ---------- | ------ |
@@ -217,13 +219,15 @@ Copies each input `.tet` into staging as a **full-grid** part (whole datasets). 
 
 ### `tet publish` / `tet compact`
 
-Freeze sealed staging parts → merge into `packed.tet` → write per-chunk zone maps (`ZONE.json`) and optional `INDEX.json` (`value_postings`, `sorted_axis_range`, `coord_label_postings` when each kind qualifies) → flip `CURRENT`. **`tet compact` is an alias**: compact/merge happens during publish (not a separate visibility step). Staging parts are not updated with those sidecars. A missing index does not change query answers. Local packages use the same exclusive `publishing/<G>/` + heartbeat rule as [writer protocol v2](writer_protocol_v2.md). Object-store / multi-host publish is the library `PackageStore` path (`publish_staged_parts` / `PublishOptions`); the CLI still targets a local `.tet.d`.
+Freeze sealed staging parts → merge into `packed.tet` → write per-chunk zone maps (`ZONE.json`) and optional `INDEX.json` (`value_postings`, `sorted_axis_range`, `coord_label_postings` when each kind qualifies) → flip `CURRENT`. **`tet compact` is an alias**: compact/merge happens during publish (not a separate visibility step). Staging parts are not updated with those sidecars. A missing index does not change query answers. Local packages use the same exclusive `publishing/<G>/` + heartbeat rule as [writer protocol v2](writer_protocol_v2.md): the lock is taken before building, a concurrent publish of the same generation fails without disturbing the first, and a failed publish removes its own lock. Object-store / multi-host publish is the library `PackageStore` path (`publish_staged_parts` / `PublishOptions`); the CLI still targets a local `.tet.d`.
+
+Merging several parts keeps each dataset's attributes, dimension names, and coordinates, including `tetration_categories` and `_FillValue`. If two parts give the same dataset different values for the same metadata, publish fails and names the dataset, field, and parts. File-level fields such as `created_at` are kept only when all parts agree, and per-part history rows are dropped. See [merged metadata](writer_protocol_v2.md#merged-metadata).
 
 | Flag | Effect |
 | ---- | ------ |
 | `--generation G` | Generation id (default: `CURRENT+1`, or `1`; required with `--abort`) |
 | `--parts ID,…` | Explicit part-id list (default: all sealed staging parts) |
-| `--dry-run` | Claim / schema checks only; do not seal or flip `CURRENT` |
+| `--dry-run` | Claim / schema / metadata checks only; do not seal or flip `CURRENT` |
 | `--replace DATASET` | Allow dtype/shape change for that name vs sealed `CURRENT` (repeatable; never mutates sealed `G`) |
 | `--abort` | Drop a stuck `publishing/<G>/` lock (`--generation` required; refuses `CURRENT`) |
 | `-q` | Quiet |

@@ -10,7 +10,7 @@ Implements the `transform` query operation: **pass 1** collects statistics over 
 | `stats.rs`    | Pass 1 — mean/std/min/max/etc. per `TransformMethod`                                               |
 | `apply.rs`    | Pass 2 — zscore, minmax, l1/l2 norm, center, scale, log1p, sqrt, softmax                           |
 | `target.rs`   | `write` target resolution (`ram`, `spill`, `switch`, `sidecar`)                                    |
-| `sidecar.rs`  | Draft `.tet` in cache → `publish_file` beside source; footer history + `{source}-{method}` dataset |
+| `sidecar.rs`  | Draft `.tet` in cache → `publish_file` beside source; footer history + `{source}-{method}` dataset; coords follow the selection |
 | `warnings.rs` | `TransformWarnings` (div-by-zero, invalid sqrt → NaN)                                              |
 
 ## Supported methods
@@ -26,7 +26,7 @@ See `types/transform_method.rs` — `TransformMethod` wire strings match query J
 | `spill`   | `transform_spill`                    | Dtype-native bytes at caller path or cache temp                           |
 | `sidecar` | `transform_sidecar`                  | One-chunk `.tet` beside source (`write.path`, `write.timestamp` optional) |
 
-Sidecar requires a source `.tet` path (`--tet` / `tet_path`). Pass-2 materializes the full logical selection in RAM before writing the sidecar file.
+Sidecar requires a source `.tet` path (`--tet` / `tet_path`). Pass-2 materializes the full logical selection in RAM before writing the sidecar file. For a source inside a `.tet.d` package, the default sidecar goes beside the package and is named after it. Output paths follow the checks in [`spill_policy.rs`](../engine/spill_policy.rs).
 
 Embedders that need a full transformed array without publishing a `.tet` should use [`materialize_query_transform_ram`](../embed_materialize.rs) (`write: ram` only).
 
@@ -36,6 +36,8 @@ Embedders that need a full transformed array without publishing a `.tet` should 
 Pass 1: fold/stats over logical selection
 Pass 2: decode chunks → apply f(element, stats) → preview, spill path, or sidecar .tet
 ```
+
+Pass 2 runs multi-chunk plans in parallel and rejects plans whose chunks overlap.
 
 Division by zero or invalid `sqrt` shift yields **NaN** and records a warning in the execution preview.
 

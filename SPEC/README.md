@@ -186,6 +186,8 @@ Standalone `.tet` uses the layout-v1 reader contract unchanged.
 - Nested `"operation": {…}` and `"output": {…}` **MUST** be rejected.
 - TOML is a front-end: convert to the same JSON value tree, then apply the same parser.
 - Unknown top-level fields **MUST** be rejected (`deny_unknown_fields`).
+- Operation objects have closed fields: `q` (`quantile`); `bins`, `min`, `max` (`histogram`); `fill` (`null_count`); `method` (`transform`); plus at most one of `axis` or `axes` on any operation. Unknown fields and mistyped values **MUST** be rejected.
+- `spill` **MUST NOT** combine with a reduction or `transform`.
 
 ### 3.2 Closed top-level keys
 

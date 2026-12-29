@@ -9,6 +9,7 @@ use super::cf::cf_from_hdf5;
 use super::hdf5_shared::map_hdf5_element_dtype;
 use super::import_metadata::{
     enrich_hdf5_cf_coordinates, finish_convert_footer_with_write_acc, hdf5_dataset_attrs,
+    retire_cf_fill_attrs,
 };
 use super::parallel::H5ParallelSource;
 use super::shared::{
@@ -20,8 +21,8 @@ use super::{ConvertError, ConvertProgress, ConvertReport, report};
 /// Import all supported numeric datasets from an HDF5 file into one `.tet`.
 ///
 /// Walks nested groups (`group/var` → catalog name `group/var`). Numeric dtypes from `u8`
-/// through `f64` are imported. CF `scale_factor` / `add_offset` / `_FillValue` are decoded
-/// per element at tile read.
+/// through `f64` are imported, with `i8` widened to `i16`. CF `scale_factor` / `add_offset` /
+/// fill values are decoded per element at tile read.
 ///
 /// # Errors
 ///
@@ -153,7 +154,7 @@ fn plan_dataset(
     let chunk_shape = import_chunk_shape(&shape, dtype.elem_size(), source_chunks, chunk_bytes);
     Ok(
         ImportPlan::new(name.to_owned(), dtype, shape, chunk_shape, cf).with_import(
-            hdf5_dataset_attrs(ds),
+            retire_cf_fill_attrs(hdf5_dataset_attrs(ds), cf.is_some()),
             None,
             None,
         ),

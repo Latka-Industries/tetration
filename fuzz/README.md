@@ -32,7 +32,7 @@ nightly compiler`.
 | `verify_tet_bytes` | quick scan (`deep_decode: false`) | Hot loop — prefer this for file layout |
 | `verify_tet_bytes_deep` | `deep_decode: true` | Slower; decode walk |
 | `verify_tet_package` | package tree from length-prefixed blob | PROTOCOL / CURRENT / MANIFEST / packed.tet |
-| `parse_query_json` | UTF-8 query document text (capped) | Closed wire parse; no panic (THI-604; window pad/step/align/`min_count` seeds THI-607; label-range / `label_filter` seeds THI-613/614). **Post-0.6 shapes covered** via conformance accept/reject + named stubs (window, `group_by` labels, align, filter) — see fuzz-reseed notes. |
+| `parse_query_json` | UTF-8 query document text (capped) | Closed wire parse; no panic; accepted queries must round-trip (THI-604; window pad/step/align/`min_count` seeds THI-607; label-range / `label_filter` seeds THI-613/614; round-trip check with named-axis and pipeline `write` seeds THI-918, mirrored in `src/tests/query_wire.rs`). **Post-0.6 shapes covered** via conformance accept/reject + named stubs (window, `group_by` labels, align, filter) — see fuzz-reseed notes. |
 | `parse_job` | UTF-8 job TOML/JSON text (capped) | `parse_job` parse + static validate only; no executor (THI-651). Seeds: `fixtures/jobs/*` + reject stubs (unknown op, bad `schema_version`, huge nesting). |
 | `secondary_index_json` | `INDEX.json` bytes (capped) | Deserialize + encode / kind filters; unknown `kind` → `Unknown` (THI-613) |
 | `secondary_index_seal` | tiny packed `.tet` from mutated tiles | Write + `prepare_secondary_index` / embed; value-postings cardinality early-abort |
@@ -102,7 +102,7 @@ Manual GitHub Actions job [`.github/workflows/fuzz-smoke.yml`](../.github/workfl
 
 - Ubuntu + nightly toolchain
 - `verify_tet_bytes`, `verify_tet_package`, `parse_query_json`, `parse_job`, and index targets each for 60s
-- Not part of the PR Test Suite / MSRV matrix
+- Not part of the PR Test Suite
 
 ```bash
 # local equivalents (prefer these day-to-day)
