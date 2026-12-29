@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tetration bench smoke</title>
+<!-- Reads data.js written by github-action-benchmark. Entry names come from fixtures/benchmark/report.py. -->
+<script src="./data.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --card: #fff; --text: #1c2330; --muted: #5f6b7c; --line: #dfe3e9;
+    --worse: #c0392b; --better: #1e8449;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #11151c; --card: #1a2029; --text: #e6eaf0; --muted: #9aa5b5; --line: #2d3643; --worse: #ff8a7a; --better: #6fd39a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { margin: 0; font-size: 26px; }
+  h2 { margin: 32px 0 12px; font-size: 20px; }
+  h3 { margin: 0 0 2px; font-size: 16px; }
+  p { margin: 0; color: var(--muted); }
+  a { color: inherit; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+  .wide { grid-column: 1 / -1; }
+  .head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+  .head p, .note { font-size: 13px; }
+  .plot { position: relative; height: 300px; }
+  .stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .fill { display: flex; flex-direction: column; }
+  .plot.tall { flex: 1; min-height: 520px; height: auto; }
+  .plot.short { height: 130px; }
+  select { font: inherit; font-size: 13px; padding: 3px 6px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+  label { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th, td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 600; }
+  .worse { color: var(--worse); }
+  .better { color: var(--better); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tetration bench smoke</h1>
+  <p id="summary"></p>
+
+  <div id="content" hidden>
+    <h2>Latest run</h2>
+    <div class="grid">
+      <div class="stack">
+        <section class="card">
+          <div class="head"><div><h3>Convert time</h3><p>Seconds to convert to .tet.</p></div></div>
+          <div class="plot short"><canvas id="convert-bars"></canvas></div>
+        </section>
+        <section class="card">
+          <div class="head"><div><h3>.tet query time</h3><p>Milliseconds, median across file types.</p></div></div>
+          <div class="plot" style="height:340px"><canvas id="query-bars"></canvas></div>
+        </section>
+      </div>
+      <section class="card fill">
+        <div class="head"><div><h3>Speedup over the source format</h3><p>Source time ÷ .tet time. Source times use the bench harness's Python readers.</p></div></div>
+        <div class="plot tall"><canvas id="speedup-bars"></canvas></div>
+      </section>
+    </div>
+
+    <h2>History</h2>
+    <p id="single" class="note" style="margin-bottom:12px" hidden>Only one run so far. Lines appear after the next run.</p>
+    <div class="grid">
+      <section class="card">
+        <div class="head"><div><h3>Convert time</h3><p>Seconds.</p></div></div>
+        <div class="plot"><canvas id="convert-lines"></canvas></div>
+      </section>
+      <section class="card">
+        <div class="head">
+          <div><h3>Speedup over the source format</h3><p>Source time ÷ .tet time.</p></div>
+          <label>Op <select id="speedup-op"></select></label>
+        </div>
+        <div class="plot"><canvas id="speedup-lines"></canvas></div>
+      </section>
+      <section class="card wide">
+        <div class="head">
+          <div><h3>.tet query time</h3><p>Milliseconds, median across file types. Click an op in the legend to hide it.</p></div>
+          <label><input type="checkbox" id="log-scale" checked> Log scale</label>
+        </div>
+        <div class="plot" style="height:380px"><canvas id="query-lines"></canvas></div>
+      </section>
+    </div>
+
+    <h2>All measurements</h2>
+    <div class="card scroll">
+      <table>
+        <thead><tr><th>Measurement</th><th>File type</th><th>Latest</th><th>Change</th><th>Source</th><th>Speedup</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </div>
+</main>
+<script>
+const FORMAT_COLORS = { h5: "#3b82f6", netcdf: "#e8833a", zarr: "#22a06b" };
+const OP_COLORS = ["#3b82f6", "#e8833a", "#22a06b", "#d6457a", "#8b5cf6", "#0ea5b7", "#b08900", "#ef4444", "#64748b", "#84a51c", "#a16207", "#c026d3"];
+const UNIT_MS = { ns: 1e-6, "µs": 1e-3, us: 1e-3, ms: 1, s: 1000 };
+
+const data = window.BENCHMARK_DATA || { entries: {} };
+const entries = Object.values(data.entries || {}).flat().sort((a, b) => a.date - b.date);
+
+const formats = [], ops = [];
+const add = (list, v) => { if (!list.includes(v)) list.push(v); };
+
+// "<format>/<tier> convert" | "<format>/<tier> <op>" | "<format>/<tier> source <op>"
+const runs = entries.map((e) => {
+  const run = { commit: e.commit, date: e.date, extra: "", convert: {}, tet: {}, source: {} };
+  for (const b of e.benches) {
+    const m = /^([^/\s]+)\/\S+ (source )?(\S+)$/.exec(b.name);
+    if (!m || !(b.unit in UNIT_MS)) continue;
+    const [, fmt, isSource, key] = m;
+    const ms = b.value * UNIT_MS[b.unit];
+    add(formats, fmt);
+    run.extra = run.extra || b.extra || "";
+    if (key === "convert" && !isSource) { run.convert[fmt] = ms; continue; }
+    add(ops, key);
+    const bucket = isSource ? run.source : run.tet;
+    (bucket[key] ||= {})[fmt] = ms;
+  }
+  return run;
+});
+
+const median = (xs) => {
+  const s = xs.filter((x) => x != null).sort((a, b) => a - b);
+  if (!s.length) return null;
+  const mid = s.length >> 1;
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+};
+const speedup = (run, op, fmt) => {
+  const t = run.tet[op]?.[fmt], s = run.source[op]?.[fmt];
+  return t > 0 && s > 0 ? s / t : null;
+};
+const opTime = (run, op) => median(Object.values(run.tet[op] || {}));
+const num = (v) => v == null ? "–" : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+const fmtMs = (v) => v == null ? "–" : `${num(v)} ms`;
+const fmtS = (v) => v == null ? "–" : `${num(v / 1000)} s`;
+const fmtX = (v) => v == null ? "–" : `${num(v)}×`;
+const fmtSpeedup = (run, op, f) => {
+  const x = speedup(run, op, f);
+  return x == null ? "–" : `${fmtX(x)} (${fmtMs(run.source[op][f])} → ${fmtMs(run.tet[op][f])})`;
+};
+const color = (fmt) => FORMAT_COLORS[fmt] || "#8b5cf6";
+const day = (d) => new Date(d).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+function el(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text != null) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+
+function render() {
+  const summary = document.getElementById("summary");
+  if (!runs.length) { summary.textContent = "No benchmark runs recorded yet."; return; }
+  if (!window.Chart) { summary.textContent = "Could not load the charting library."; return; }
+  document.getElementById("content").hidden = false;
+
+  const css = getComputedStyle(document.documentElement);
+  Chart.defaults.color = css.getPropertyValue("--muted").trim();
+  Chart.defaults.borderColor = css.getPropertyValue("--line").trim();
+  Chart.defaults.maintainAspectRatio = false;
+  Chart.defaults.animation = false;
+  Chart.defaults.plugins.legend.labels.boxWidth = 12;
+
+  const last = runs[runs.length - 1], prev = runs[runs.length - 2];
+  const link = el("a", last.commit.id.slice(0, 7));
+  if (/^https:\/\//.test(last.commit.url || "")) link.href = last.commit.url;
+  summary.append(`${runs.length} run${runs.length > 1 ? "s" : ""}. Latest: ${new Date(last.date).toLocaleString()} at `, link, last.extra ? ` · ${last.extra}` : "");
+  document.getElementById("single").hidden = runs.length > 1;
+
+  const chart = (id, cfg) => new Chart(document.getElementById(id), cfg);
+  const tip = (f) => ({ callbacks: { label: (c) => `${c.dataset.label}: ${f(c.raw)}` } });
+
+  // Latest run
+  chart("convert-bars", {
+    type: "bar",
+    data: { labels: formats, datasets: [{ label: "Convert", data: formats.map((f) => last.convert[f] ?? null), backgroundColor: formats.map(color) }] },
+    options: { indexAxis: "y", plugins: { legend: { display: false }, tooltip: tip(fmtS) }, scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v / 1000} s` } } } },
+  });
+  const sorted = [...ops].sort((a, b) => (opTime(last, b) ?? 0) - (opTime(last, a) ?? 0));
+  chart("query-bars", {
+    type: "bar",
+    data: { labels: sorted, datasets: [{ label: ".tet", data: sorted.map((o) => opTime(last, o)), backgroundColor: "#64748b" }] },
+    options: { indexAxis: "y", plugins: { legend: { display: false }, tooltip: tip(fmtMs) }, scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v} ms` } }, y: { ticks: { autoSkip: false } } } },
+  });
+  chart("speedup-bars", {
+    type: "bar",
+    data: { labels: ops, datasets: formats.map((f) => ({ label: f, data: ops.map((o) => speedup(last, o, f)), backgroundColor: color(f) })) },
+    options: { indexAxis: "y", interaction: { mode: "index", axis: "y", intersect: false }, plugins: { tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${fmtSpeedup(last, ops[c.dataIndex], c.dataset.label)}` } } }, scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v}×` } }, y: { ticks: { autoSkip: false } } } },
+  });
+
+  // History
+  const labels = runs.map((r) => [day(r.date), r.commit.id.slice(0, 7)]);
+  const line = (label, values, c) => ({ label, data: values, borderColor: c, backgroundColor: c, borderWidth: 2, pointRadius: 3, spanGaps: true });
+  const history = (id, datasets, f, axis, y = {}, detail) => chart(id, {
+    type: "line",
+    data: { labels, datasets },
+    options: {
+      interaction: { mode: "index", intersect: false },
+      plugins: { tooltip: { itemSort: (a, b) => b.raw - a.raw, callbacks: {
+        title: (items) => { const r = runs[items[0].dataIndex]; return `${r.commit.id.slice(0, 7)} ${(r.commit.message || "").split("\n")[0]}`; },
+        label: (c) => `${c.dataset.label}: ${detail ? detail(c) : f(c.raw)}`,
+        footer: (items) => runs[items[0].dataIndex].extra,
+      } } },
+      scales: { y: { beginAtZero: true, ticks: { callback: axis }, ...y } },
+    },
+  });
+
+  history("convert-lines", formats.map((f) => line(f, runs.map((r) => r.convert[f] ?? null), color(f))), fmtS, (v) => `${v / 1000} s`);
+
+  const select = document.getElementById("speedup-op");
+  select.append(new Option("Median of all ops", ""), ...ops.map((o) => new Option(o, o)));
+  const speedupSeries = (f) => runs.map((r) => select.value ? speedup(r, select.value, f) : median(ops.map((o) => speedup(r, o, f))));
+  const speedChart = history("speedup-lines", formats.map((f) => line(f, speedupSeries(f), color(f))), fmtX, (v) => `${v}×`, {}, (c) => select.value ? fmtSpeedup(runs[c.dataIndex], select.value, c.dataset.label) : fmtX(c.raw));
+  select.addEventListener("change", () => {
+    speedChart.data.datasets.forEach((d) => { d.data = speedupSeries(d.label); });
+    speedChart.update();
+  });
+
+  const queryChart = history("query-lines", ops.map((o, i) => line(o, runs.map((r) => opTime(r, o)), OP_COLORS[i % OP_COLORS.length])), fmtMs, (v) => `${v} ms`, {
+    type: "logarithmic", beginAtZero: false,
+    ticks: { callback(v) { return this.type !== "logarithmic" || /^[125]0*$/.test(String(v)) ? `${v} ms` : ""; } },
+  });
+  document.getElementById("log-scale").addEventListener("change", (e) => {
+    const log = e.target.checked;
+    queryChart.options.scales.y.type = log ? "logarithmic" : "linear";
+    queryChart.options.scales.y.beginAtZero = !log;
+    queryChart.update();
+  });
+
+  // Table
+  const body = document.getElementById("rows");
+  const row = (name, f, now, before, show, src, x) => {
+    const tr = el("tr");
+    let change = el("td", "–");
+    if (now != null && before > 0) {
+      const pct = ((now - before) / before) * 100;
+      change = el("td", `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`, pct >= 10 ? "worse" : pct <= -10 ? "better" : "");
+    }
+    tr.append(el("td", name), el("td", f), el("td", show(now)), change, el("td", fmtMs(src)), el("td", fmtX(x)));
+    body.append(tr);
+  };
+  for (const f of formats) row("convert", f, last.convert[f], prev?.convert[f], fmtS);
+  for (const o of ops) for (const f of formats) {
+    if (last.tet[o]?.[f] == null) continue;
+    row(o, f, last.tet[o][f], prev?.tet[o]?.[f], fmtMs, last.source[o]?.[f], speedup(last, o, f));
+  }
+}
+render();
+</script>
+</body>
+</html>
