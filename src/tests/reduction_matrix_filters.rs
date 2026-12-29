@@ -483,7 +483,7 @@ fn embedded_and_sharded_paths_resolve_axis_names() {
     assert!(err.to_string().contains("unknown dimension name"), "{err}");
 }
 
-fn exec_preview(dt: D, ex: &crate::query::QueryExecutionPreview) -> Vec<f64> {
+pub(in crate::tests) fn exec_preview(dt: D, ex: &crate::query::QueryExecutionPreview) -> Vec<f64> {
     macro_rules! p {
         ($f:ident) => {
             ex.$f.iter().map(|&x| x as f64).collect()

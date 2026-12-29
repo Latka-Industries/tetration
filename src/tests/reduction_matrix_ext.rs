@@ -56,7 +56,7 @@ fn public(fx: &Fixture, extra: &str) -> QueryExecutionPreview {
         .unwrap()
 }
 
-fn ref_quantile(v: &[f64], q: f64) -> f64 {
+pub(in crate::tests) fn ref_quantile(v: &[f64], q: f64) -> f64 {
     let mut s: Vec<f64> = v.iter().copied().filter(|x| !x.is_nan()).collect();
     if s.is_empty() {
         return f64::NAN;
@@ -67,9 +67,9 @@ fn ref_quantile(v: &[f64], q: f64) -> f64 {
     if a == b { a } else { a + (b - a) * pos.fract() }
 }
 
-const BINS: usize = 4;
+pub(in crate::tests) const BINS: usize = 4;
 
-fn ref_hist(v: &[f64], range: Option<(f64, f64)>) -> (Vec<f64>, Vec<f64>) {
+pub(in crate::tests) fn ref_hist(v: &[f64], range: Option<(f64, f64)>) -> (Vec<f64>, Vec<f64>) {
     let s: Vec<f64> = v.iter().copied().filter(|x| x.is_finite()).collect();
     let mut counts = vec![0.0; BINS];
     let (lo, hi) = match range {

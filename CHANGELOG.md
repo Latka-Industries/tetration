@@ -9,6 +9,8 @@
 - Bench smoke timing history on GitHub Pages via `github-action-benchmark`; `bench-large` now also writes `chart.json` next to `report.json` (THI-896).
 - Manual CI bench smoke workflow (`.github/workflows/bench-smoke.yml`, `workflow_dispatch` only): Ubuntu small-tier CPU `bench-large` via `.github/scripts/bench-smoke.sh`, with downloadable `report.md` / `report.json` (THI-895). Large/extra benches stay local.
 - The `parse_query_json` fuzz target now checks that every accepted query survives serialization, with new seeds for named axes and pipeline `write` steps. The test suite runs the same check over fixtures and fuzz seeds (THI-918).
+- Generated query tests compare windowed, filtered, and metadata-aware queries with a simple reference for every writer. They also check that chunk layout, zone maps, memory budget, and parallelism leave results unchanged (THI-919).
+- Generated round-trip tests check that values and metadata survive Parquet, HDF5, and Zarr imports and multi-part package publishes, and that unsupported input is rejected (THI-920).
 
 ### Changed
 
