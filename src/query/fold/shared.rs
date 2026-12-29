@@ -30,6 +30,41 @@ pub(crate) struct FoldPlanOutcome {
     pub operation: OperationPreviewFields,
 }
 
+impl FoldPlanOutcome {
+    /// Make a filtered preview independent of which chunks the planner skipped.
+    pub(crate) fn mask_filtered_preview(
+        &mut self,
+        plan: &crate::query::types::ReadPlan,
+    ) -> Result<(), TetError> {
+        use crate::query::decode::chunk_decode::{mask_float_preview, mask_int_preview};
+        if !plan.is_filtered() {
+            return Ok(());
+        }
+        macro_rules! mask {
+            ($($f:ident => $m:ident),*) => {$(
+                if !self.$f.is_empty() {
+                    let covered =
+                        crate::query::materialize::covered_prefix(plan, self.$f.len())?;
+                    $m(plan, &covered, &mut self.$f);
+                }
+            )*};
+        }
+        mask!(
+            f32_preview => mask_float_preview,
+            f64_preview => mask_float_preview,
+            f16_preview => mask_float_preview,
+            i32_preview => mask_int_preview,
+            i64_preview => mask_int_preview,
+            u8_preview => mask_int_preview,
+            u16_preview => mask_int_preview,
+            i16_preview => mask_int_preview,
+            u32_preview => mask_int_preview,
+            u64_preview => mask_int_preview
+        );
+        Ok(())
+    }
+}
+
 /// Active preview buffer for a fold result (one dtype per outcome).
 pub(crate) enum FoldPreviewBuffer {
     F32(Vec<f32>),
@@ -168,62 +203,15 @@ pub(crate) fn build_fold_plan_outcome(
     )
 }
 
-fn validate_fold_preview_unset(
-    saw_any: bool,
-    preview_cap: usize,
-    has_unset: bool,
-    empty_msg: &str,
-) -> Result<(), TetError> {
-    if !saw_any {
-        return Err(TetError::Validation(empty_msg.into()));
+/// Reject a fold that decoded nothing.
+///
+/// Preview buffers are not checked for NaN: stored data may legitimately contain it.
+pub(crate) fn require_fold_input(saw_any: bool) -> Result<(), TetError> {
+    if saw_any {
+        Ok(())
+    } else {
+        Err(TetError::Validation(
+            "operation requires at least one decoded value from the read plan".into(),
+        ))
     }
-    if preview_cap > 0 && has_unset {
-        return Err(TetError::Validation(
-            "materialized selection has unset preview elements (chunk payloads vs selection mismatch)"
-                .into(),
-        ));
-    }
-    Ok(())
-}
-
-/// Validate that a fold saw data and filled a preview buffer when required.
-pub(crate) fn validate_fold_preview(
-    saw_any: bool,
-    preview: &[f32],
-    preview_cap: usize,
-) -> Result<(), TetError> {
-    validate_fold_preview_unset(
-        saw_any,
-        preview_cap,
-        preview.iter().any(|v| v.is_nan()),
-        "operation requires at least one decoded f32 from the read plan",
-    )
-}
-
-/// Like [`validate_fold_preview`] for `f64` preview buffers.
-pub(crate) fn validate_fold_preview_f64(
-    saw_any: bool,
-    preview: &[f64],
-    preview_cap: usize,
-) -> Result<(), TetError> {
-    validate_fold_preview_unset(
-        saw_any,
-        preview_cap,
-        preview.iter().any(|v| v.is_nan()),
-        "operation requires at least one decoded value from the read plan",
-    )
-}
-
-/// Like [`validate_fold_preview_f64`] for `f16` preview buffers.
-pub(crate) fn validate_fold_preview_f16(
-    saw_any: bool,
-    preview: &[half::f16],
-    preview_cap: usize,
-) -> Result<(), TetError> {
-    validate_fold_preview_unset(
-        saw_any,
-        preview_cap,
-        preview.iter().any(|v| v.is_nan()),
-        "operation requires at least one decoded value from the read plan",
-    )
 }

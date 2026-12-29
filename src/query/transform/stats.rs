@@ -15,9 +15,11 @@ use crate::query::fold::{
     fold_policy::FoldIoPolicy,
     parallel::{self, with_fold_workers},
     partial_geometry::{self, PartialAxisLayout},
-    reduction::ReductionKind,
+    reduction::{ReductionKind, ValueAccum},
 };
-use crate::query::types::{Operation, OperationPreviewFields, ReadPlan, TetError};
+use crate::query::types::{
+    Operation, OperationPreviewFields, PlannedChunkIo, ReadPlan, TetError, fold_keeps_element,
+};
 use crate::utils::dtype::ElementDtype;
 
 use super::TransformMethod;
@@ -140,7 +142,7 @@ fn fold_softmax_sum_exp(
         |c: &crate::query::types::PlannedChunkIo| -> Result<(Vec<f64>, u64), TetError> {
             let mut local = vec![0.0_f64; ncells];
             let bytes = visit_planned_chunk_float_as_f64(mmap, plan, c, dtype, |li, v| {
-                if !v.is_finite() {
+                if !v.is_finite() || !fold_keeps_element(plan, li, v) {
                     return Ok(());
                 }
                 let cell = partial_geometry::reduced_cell_index_or_global(li, shape, layout)?;
@@ -196,7 +198,7 @@ struct CollectStatsInput<'a> {
     axes: &'a [String],
 }
 
-fn fold_stat_vec(
+fn fold_all_cells(
     total_bytes: &mut u64,
     input: &CollectStatsInput<'_>,
     kind: ReductionKind,
@@ -232,6 +234,55 @@ fn fold_stat_vec(
                 .unwrap_or(0.0),
         ])
     }
+}
+
+/// Pass 2 leaves NaN and infinite cells untouched, so they must not shape the stats.
+fn fold_stat_vec(
+    total_bytes: &mut u64,
+    input: &CollectStatsInput<'_>,
+    kind: ReductionKind,
+    partial: bool,
+) -> Result<Vec<f64>, TetError> {
+    let stats = fold_all_cells(total_bytes, input, kind, partial)?;
+    if stats.iter().all(|v| v.is_finite()) {
+        return Ok(stats);
+    }
+    let plan = input.plan;
+    let shape = &plan.logical_selection_shape;
+    let fold_chunk = |c: &PlannedChunkIo| -> Result<(Vec<ValueAccum>, u64), TetError> {
+        let mut cells = vec![ValueAccum::default(); stats.len()];
+        let bytes = visit_planned_chunk_float_as_f64(input.mmap, plan, c, input.dtype, |li, v| {
+            if v.is_finite() && fold_keeps_element(plan, li, v) {
+                let cell = partial_geometry::reduced_cell_index_or_global(li, shape, input.layout)?;
+                cells[cell].push_kind(v, kind);
+            }
+            Ok(())
+        })?;
+        Ok((cells, bytes))
+    };
+    let mut cells = vec![ValueAccum::default(); stats.len()];
+    let mut merge = |(local, bytes): (Vec<ValueAccum>, u64)| -> Result<(), TetError> {
+        for (d, s) in cells.iter_mut().zip(&local) {
+            d.merge_from(s);
+        }
+        accumulate_chunk_read_bytes(total_bytes, bytes)
+    };
+    if parallel::use_parallel_fold(plan, input.policy) {
+        let parts = with_fold_workers(input.policy.fold_workers, || {
+            plan.chunks
+                .par_iter()
+                .map(fold_chunk)
+                .collect::<Result<Vec<_>, TetError>>()
+        })?;
+        for part in parts {
+            merge(part)?;
+        }
+    } else {
+        for c in &plan.chunks {
+            merge(fold_chunk(c)?)?;
+        }
+    }
+    Ok(cells.iter().map(|c| c.finish_f64(kind)).collect())
 }
 
 fn collect_stats_for_method(

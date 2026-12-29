@@ -29,7 +29,7 @@ pub(crate) use logical::{MaterializedLogical, materialized_logical_as_f64};
 pub(crate) use selection::{
     materialize_logical_selection, preview_from_materialized, preview_from_spill_export_file,
 };
-pub(crate) use types::{DecodePreviewBundle, LogicalF32Backing, LogicalF64Backing};
+pub(crate) use types::{DecodePreviewBundle, LogicalF32Backing};
 
 pub(crate) use f32::{materialize_read_plan_f32_le_core, materialize_read_plan_f32_le_into_core};
-pub(crate) use validate::validate_read_plan_geometry;
+pub(crate) use validate::{covered_prefix, validate_read_plan_geometry};

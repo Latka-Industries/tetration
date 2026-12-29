@@ -92,6 +92,28 @@ pub struct TetMetadataV1 {
 }
 
 impl DatasetMetadataV1 {
+    /// Footer coordinates for dimension `d`: by `dim_names`, then by decimal index key,
+    /// then by a unique length match (HDF5 CF import keys coords by axis name without
+    /// `dim_names`). The length match never borrows coords that belong to another axis.
+    pub(crate) fn coord_axis(&self, d: usize, extent: u64) -> Option<&CoordAxisV1> {
+        let coords = self.coords.as_ref()?;
+        let names = self.dim_names.as_deref().unwrap_or_default();
+        if let Some(c) = names.get(d).and_then(|name| coords.get(name)) {
+            return Some(c);
+        }
+        if let Some(c) = coords.get(d.to_string().as_str()) {
+            return Some(c);
+        }
+        let extent = usize::try_from(extent).ok()?;
+        let mut matches = coords.iter().filter(|(_, c)| c.labels.len() == extent);
+        let (key, first) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        let claimed = names.contains(key) || (0..super::MAX_NDIM).any(|i| *key == i.to_string());
+        (!claimed).then_some(first)
+    }
+
     /// True when there is nothing to persist for this dataset (convert or session import).
     ///
     /// `dim_names` / `coords` use `Option<&T>` so callers can pass `.as_ref()` on owned fields.

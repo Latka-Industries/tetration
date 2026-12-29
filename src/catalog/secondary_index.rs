@@ -18,7 +18,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::metadata::{CoordAxisV1, DatasetMetadataV1};
+use super::metadata::DatasetMetadataV1;
 use super::zone::{fill_le_bytes, hex_le, sha256_hex, stored_payload};
 use super::{
     CHUNK_PAYLOAD_CODEC_V1, CatalogError, DATASET_DTYPE_TAG_V1, DatasetRecordV1, TetFileSummaryV1,
@@ -318,7 +318,7 @@ fn monotonic_numeric_axis(
     axis: usize,
     extent: u64,
 ) -> Option<(Vec<f64>, bool)> {
-    let coord = coord_axis_for_dimension(meta, axis, Some(extent))?;
+    let coord = meta.coord_axis(axis, extent)?;
     let extent_usize = usize::try_from(extent).ok()?;
     if coord.labels.len() != extent_usize || extent_usize == 0 {
         return None;
@@ -343,29 +343,6 @@ fn monotonic_numeric_axis(
     } else {
         None
     }
-}
-
-fn coord_axis_for_dimension(
-    meta: &DatasetMetadataV1,
-    d: usize,
-    extent: Option<u64>,
-) -> Option<&CoordAxisV1> {
-    let coords = meta.coords.as_ref()?;
-    if let Some(names) = &meta.dim_names
-        && let Some(name) = names.get(d)
-        && let Some(c) = coords.get(name)
-    {
-        return Some(c);
-    }
-    if let Some(c) = coords.get(d.to_string().as_str()) {
-        return Some(c);
-    }
-    // HDF5 CF import stores coords under axis names without dim_names. Match by
-    // length only when exactly one axis has that extent (avoids lat/lon/time ties).
-    let extent = extent.and_then(|e| usize::try_from(e).ok())?;
-    let mut matches = coords.values().filter(|c| c.labels.len() == extent);
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
 }
 
 fn axis_segments(
@@ -445,8 +422,7 @@ fn coord_label_entries_for_summary(
         };
         let ndim = dataset.shape.len();
         for axis in 0..ndim {
-            let Some(coord) = coord_axis_for_dimension(meta, axis, Some(dataset.shape[axis]))
-            else {
+            let Some(coord) = meta.coord_axis(axis, dataset.shape[axis]) else {
                 continue;
             };
             let extent = usize::try_from(dataset.shape[axis]).map_err(|_| {

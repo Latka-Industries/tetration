@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use half::f16;
 
-use crate::catalog::metadata::{CoordAxisV1, DatasetMetadataV1};
+use crate::catalog::metadata::DatasetMetadataV1;
 use crate::catalog::zone::{hex_le, sha256_hex};
 use crate::catalog::{
     DATASET_DTYPE_TAG_V1, GenerationSecondaryIndex, SECONDARY_INDEX_VERSION, SecondaryIndexEntry,
@@ -72,6 +72,14 @@ pub(crate) fn eq_chunk_allowlist(
     filter: &ValueFilter,
 ) -> Option<BTreeSet<Vec<u64>>> {
     let value = eq_literal(filter)?;
+    // `0.0` also matches `-0.0`, and above 2^53 several integers share one `f64`.
+    let tags = DATASET_DTYPE_TAG_V1;
+    let wide_int =
+        (tags.is_i64(dtype) || tags.is_u64(dtype)) && value.abs() >= 9_007_199_254_740_992.0;
+    let float = tags.is_f16(dtype) || tags.is_f32(dtype) || tags.is_f64(dtype);
+    if wide_int || (float && value == 0.0) {
+        return None;
+    }
     let value_le = exact_eq_value_le(dtype, value)?;
     let postings = index.indexes.iter().find_map(|entry| match entry {
         SecondaryIndexEntry::ValuePostings {
@@ -207,8 +215,7 @@ fn selection_coord_span(
     }
     let start_i = usize::try_from(start).ok()?;
     let stop_i = usize::try_from(stop_exclusive).ok()?;
-    let extent = usize::try_from(axis_extent).ok()?;
-    let coord = coord_axis_for_dimension(meta, axis, Some(extent))?;
+    let coord = meta.coord_axis(axis, axis_extent)?;
     if stop_i > coord.labels.len() {
         return None;
     }
@@ -226,27 +233,6 @@ fn selection_coord_span(
         return None;
     }
     Some((lo, hi))
-}
-
-fn coord_axis_for_dimension(
-    meta: &DatasetMetadataV1,
-    d: usize,
-    extent: Option<usize>,
-) -> Option<&CoordAxisV1> {
-    let coords = meta.coords.as_ref()?;
-    if let Some(names) = &meta.dim_names
-        && let Some(name) = names.get(d)
-        && let Some(c) = coords.get(name)
-    {
-        return Some(c);
-    }
-    if let Some(c) = coords.get(d.to_string().as_str()) {
-        return Some(c);
-    }
-    let extent = extent?;
-    let mut matches = coords.values().filter(|c| c.labels.len() == extent);
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
 }
 
 fn f64_from_le_hex(hex: &str) -> Option<f64> {

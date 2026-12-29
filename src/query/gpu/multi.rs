@@ -5,8 +5,7 @@ use rayon::prelude::*;
 
 #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
 use super::streaming_fold::{
-    StreamingFoldRequest, StreamingGpuBackend, collect_planned_chunk_values,
-    streaming_fold_partial_driver,
+    StreamingFoldRequest, StreamingGpuBackend, collect_chunk_with, streaming_fold_partial_driver,
 };
 #[cfg(any(feature = "tetration-gpu", feature = "tetration-rocm"))]
 use crate::query::device::DeviceRoute;
@@ -54,7 +53,8 @@ pub(crate) fn try_multi_driver_fold(
     f16_input: bool,
 ) -> Result<(FoldPlanOutcome, DeviceRoute), &'static str> {
     let n_devices = visible_driver_device_count();
-    if n_devices <= 1 {
+    // Var/std run on the host and have no mergeable scalar partial.
+    if n_devices <= 1 || matches!(kind, ReductionKind::Var | ReductionKind::Std) {
         let device_index = 0;
         let backend = driver_backend(device_index)?;
         return super::streaming_fold::try_streaming_f32_fold(StreamingFoldRequest {
@@ -107,8 +107,7 @@ pub(crate) fn try_multi_driver_fold(
             .map_err(|_| "gpu_host_decode_failed")?;
     }
 
-    fold::shared::validate_fold_preview(n > 0, &preview, preview_cap)
-        .map_err(|_| "gpu_empty_selection")?;
+    fold::shared::require_fold_input(n > 0).map_err(|_| "gpu_empty_selection")?;
 
     let operation = gpu_acc.finalize_merged(kind).into();
     let outcome = fold::shared::build_fold_plan_outcome(
@@ -152,10 +151,15 @@ fn fill_preview_head(
     preview: &mut [f32],
     f16_input: bool,
 ) -> Result<(), crate::query::types::TetError> {
-    for c in plan.chunks.iter().take(4) {
-        let (_bytes, vals) =
-            collect_planned_chunk_values(mmap, plan, c, preview_cap, preview, f16_input)?;
-        if vals.len() >= preview_cap {
+    let mut filled = 0usize;
+    for c in &plan.chunks {
+        collect_chunk_with(mmap, plan, c, f16_input, |li, v| {
+            if li < preview_cap {
+                preview[li] = v;
+                filled += 1;
+            }
+        })?;
+        if filled >= preview_cap {
             break;
         }
     }

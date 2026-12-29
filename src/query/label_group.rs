@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::catalog::{CoordAxisV1, DatasetMetadataV1};
+use crate::catalog::DatasetMetadataV1;
 use crate::query::types::{GroupBySpec, LabelGroupRemap, ReadPlan, TetError};
 
 /// Build a kept-axis remap when `group_by` uses `{ "by": "labels", ... }`.
@@ -52,7 +52,7 @@ pub(crate) fn build_label_group_remap(
             .ok_or_else(|| TetError::Validation(format!("dataset shape missing axis {d}")))?;
         let full_extent_usize = usize::try_from(full_extent)
             .map_err(|_| TetError::Validation("dataset axis extent does not fit usize".into()))?;
-        let coord = coord_axis_for_dimension(meta, d, full_extent_usize).ok_or_else(|| {
+        let coord = meta.coord_axis(d, full_extent).ok_or_else(|| {
             TetError::Validation(format!(
                 "`group_by` with `by: labels` requires coordinate labels on axis {d}"
             ))
@@ -124,26 +124,4 @@ fn index_to_group(labels: &[String]) -> (Vec<usize>, usize) {
         map.push(id);
     }
     (map, first_seen.len())
-}
-
-fn coord_axis_for_dimension(
-    meta: &DatasetMetadataV1,
-    d: usize,
-    extent: usize,
-) -> Option<&CoordAxisV1> {
-    let coords = meta.coords.as_ref()?;
-    if let Some(names) = &meta.dim_names
-        && let Some(name) = names.get(d)
-        && let Some(c) = coords.get(name)
-    {
-        return Some(c);
-    }
-    if let Some(c) = coords.get(d.to_string().as_str()) {
-        return Some(c);
-    }
-    // Same unique-extent fallback as label_filter: CF HDF5 often keys coords by
-    // axis name (`time`) without footer `dim_names`.
-    let mut matches = coords.values().filter(|c| c.labels.len() == extent);
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
 }

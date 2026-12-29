@@ -74,3 +74,30 @@ mod welford;
 pub(crate) use scalar::{ArgIndexAccum, ArgIndexAccumWire, ScalarReductionResult};
 pub(crate) use value_accum::{ValueAccum, ValueAccumWire};
 pub(crate) use welford::WelfordAccum;
+
+/// Serde for wire `f64`s: JSON has no NaN or infinity, so those travel as strings.
+mod wire_f64 {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    #[allow(clippy::trivially_copy_pass_by_ref)] // signature required by `serde(with)`
+    pub(super) fn serialize<S: Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
+        if v.is_finite() {
+            s.serialize_f64(*v)
+        } else {
+            s.serialize_str(&v.to_string())
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Num(f64),
+            Text(String),
+        }
+        match Repr::deserialize(d)? {
+            Repr::Num(v) => Ok(v),
+            Repr::Text(t) => t.parse().map_err(D::Error::custom),
+        }
+    }
+}

@@ -66,6 +66,40 @@ fn compare_may_match(dtype: u32, zone: &ChunkZoneStat, op: ValueCompareOp, value
     }
 }
 
+/// Whether zone maps can safely skip chunks for `filter`.
+///
+/// The zone builder can miss nulls the cell filter sees: it ignores loosely written fill
+/// text (an integer fill of `"99.0"`) and matches a zero fill by bits, missing `-0.0`.
+/// Undercounted nulls only make `is_null` and `ne` unsafe.
+pub(crate) fn zones_agree_on_fill(
+    dtype: u32,
+    attrs: Option<&std::collections::BTreeMap<String, String>>,
+    fill: Option<f64>,
+    filter: &ValueFilter,
+) -> bool {
+    let zone_fill = crate::catalog::zone::fill_le_bytes(dtype, attrs)
+        .and_then(|b| decode_bound_f64(dtype, &crate::catalog::zone::hex_le(&b)))
+        .filter(|v| !v.is_nan());
+    let fill = fill.filter(|v| !v.is_nan());
+    if zone_fill.is_some() && zone_fill != fill {
+        return false;
+    }
+    let tags = DATASET_DTYPE_TAG_V1;
+    let float = tags.is_f16(dtype) || tags.is_f32(dtype) || tags.is_f64(dtype);
+    let misses_nulls = zone_fill != fill || (float && fill == Some(0.0));
+    !misses_nulls
+        || !filter.predicates.iter().any(|p| {
+            matches!(
+                p,
+                ValuePredicate::IsNull
+                    | ValuePredicate::Compare {
+                        op: ValueCompareOp::Ne,
+                        ..
+                    }
+            )
+        })
+}
+
 fn decode_bound_f64(dtype: u32, hex: &str) -> Option<f64> {
     let bytes = decode_hex(hex)?;
     let tags = DATASET_DTYPE_TAG_V1;

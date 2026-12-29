@@ -118,7 +118,7 @@ pub(crate) fn try_scalar_f32_fold_cuda(
     let total_bytes_read_from_disk = materialize_host_f32(mmap, plan, &mut host, f16_input)
         .map_err(|_| "gpu_host_decode_failed")?;
 
-    let scalar = device.reduce_f32_scalar(&host, kind)?;
+    let scalar = device.reduce_guarded(&host, kind)?;
 
     build_gpu_fold_outcome(DenseGpuFoldResult {
         route,
@@ -194,7 +194,7 @@ pub(crate) fn try_scalar_f32_fold_rocm(
     let total_bytes_read_from_disk = materialize_host_f32(mmap, plan, &mut host, f16_input)
         .map_err(|_| "gpu_host_decode_failed")?;
 
-    let scalar = device.reduce_f32_scalar(&host, kind)?;
+    let scalar = device.reduce_guarded(&host, kind)?;
 
     build_gpu_fold_outcome(DenseGpuFoldResult {
         route,
@@ -258,7 +258,7 @@ pub(crate) fn try_scalar_f32_fold_metal(
     let total_bytes_read_from_disk = materialize_host_f32(mmap, plan, &mut host, f16_input)
         .map_err(|_| "gpu_host_decode_failed")?;
 
-    let scalar = device.reduce_f32_scalar(&host, kind)?;
+    let scalar = device.reduce_guarded(&host, kind)?;
 
     build_gpu_fold_outcome(DenseGpuFoldResult {
         route,
@@ -315,8 +315,7 @@ fn build_gpu_fold_outcome(
     } else {
         host[..preview_cap].to_vec()
     };
-    fold::shared::validate_fold_preview(n > 0, &preview, preview_cap)
-        .map_err(|_| "gpu_empty_selection")?;
+    fold::shared::require_fold_input(n > 0).map_err(|_| "gpu_empty_selection")?;
 
     let outcome = fold::shared::build_fold_plan_outcome(
         preview,
@@ -349,21 +348,12 @@ fn materialize_host_f32(
     f16_input: bool,
 ) -> Result<u64, TetError> {
     if f16_input {
-        let preview: &mut [f32] = &mut [];
-        let mut offset = 0usize;
         for c in &plan.chunks {
-            let (bytes, vals) = super::streaming_fold::collect_planned_chunk_values(
-                mmap, plan, c, 0, preview, true,
-            )?;
-            let end = offset + vals.len();
-            if end > dst.len() {
-                return Err(TetError::Validation(
-                    "f16 gpu materialize buffer too small".into(),
-                ));
-            }
-            dst[offset..end].copy_from_slice(&vals);
-            offset = end;
-            let _ = bytes;
+            super::streaming_fold::collect_chunk_with(mmap, plan, c, true, |li, v| {
+                if let Some(slot) = dst.get_mut(li) {
+                    *slot = v;
+                }
+            })?;
         }
         let bytes = plan.chunks.iter().map(|c| c.stored_byte_len);
         return dispatch::sum_chunk_read_bytes(bytes);

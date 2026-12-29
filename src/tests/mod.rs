@@ -56,6 +56,7 @@ mod publish;
 mod query;
 mod query_fixtures;
 mod reduction;
+mod reduction_matrix;
 mod reject_corpus;
 mod repair;
 mod resolve_axes;

@@ -1,3 +1,4 @@
+use super::super::ReductionKind;
 use super::ValueAccum;
 
 impl ValueAccum {
@@ -5,11 +6,22 @@ impl ValueAccum {
         self.count == 0
     }
 
-    pub fn push(&mut self, v: f32) {
-        self.push_f64(f64::from(v));
+    /// Fold one value using the counters that `kind` reads in `finish_*`.
+    ///
+    /// This is the only per-element entry point outside `value_accum`.
+    #[inline]
+    pub(crate) fn push_kind(&mut self, v: f64, kind: ReductionKind) {
+        match kind {
+            ReductionKind::NanCount => self.push_nan_f64(v),
+            ReductionKind::InfCount => self.push_inf_f64(v),
+            ReductionKind::NullCount { fill } => self.push_null_f64(v, fill),
+            ReductionKind::NanMean => self.push_nan_mean_f64(v),
+            ReductionKind::NanStd => self.push_nan_std_f64(v),
+            _ => self.push_f64(v),
+        }
     }
 
-    pub fn push_f64(&mut self, v: f64) {
+    pub(super) fn push_f64(&mut self, v: f64) {
         self.count += 1;
         self.sum += v;
         self.welford.push(v);
@@ -29,32 +41,32 @@ impl ValueAccum {
         }
     }
 
-    pub(crate) fn push_nan_f64(&mut self, v: f64) {
+    fn push_nan_f64(&mut self, v: f64) {
         self.count += 1;
         if v.is_nan() {
             self.match_count += 1;
         }
     }
 
-    pub(crate) fn push_null_f64(&mut self, v: f64, fill: f64) {
+    fn push_null_f64(&mut self, v: f64, fill: f64) {
         self.count += 1;
         if Self::values_equal_fill(v, fill) {
             self.match_count += 1;
         }
     }
 
-    pub(crate) fn push_inf_f64(&mut self, v: f64) {
+    fn push_inf_f64(&mut self, v: f64) {
         self.count += 1;
         if v.is_infinite() {
             self.match_count += 1;
         }
     }
 
-    pub(crate) fn push_nan_mean_f64(&mut self, v: f64) {
+    fn push_nan_mean_f64(&mut self, v: f64) {
         self.push_nan_mean_values(std::iter::once(v));
     }
 
-    pub(crate) fn push_nan_std_f64(&mut self, v: f64) {
+    fn push_nan_std_f64(&mut self, v: f64) {
         self.push_nan_std_values(std::iter::once(v));
     }
 }

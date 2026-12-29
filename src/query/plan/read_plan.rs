@@ -175,6 +175,14 @@ pub(crate) fn build_read_plan(
     let allowlist = intersect_allowlists([eq_allow, sorted_allow, label_allow]);
     let mut chunks = Vec::with_capacity(coords.len());
     let mut total_stored: u64 = 0;
+    let zones_usable = pushdown.filter.is_some_and(|filter| {
+        super::zone_pushdown::zones_agree_on_fill(
+            pushdown.dtype,
+            pushdown.dataset_meta.map(|m| &m.attrs),
+            pushdown.fill,
+            filter,
+        )
+    });
     let mut zone_filter_skipped_chunks = 0usize;
     let mut index_filter_skipped_chunks = 0usize;
     for coord in coords {
@@ -186,6 +194,7 @@ pub(crate) fn build_read_plan(
         })?;
         let zone = zone_for_chunk(pushdown.zones, dataset_idx, ndim, coord);
         if let (Some(filter), Some(zone_stat)) = (pushdown.filter, zone.as_ref())
+            && zones_usable
             && !zone_may_match_filter(pushdown.dtype, zone_stat, filter)
         {
             // Conservative pushdown: drop only when zone stats prove a miss.
@@ -253,7 +262,7 @@ fn build_label_eq_pred(
     let extent = dataset_shape[axis];
     let extent_usize = usize::try_from(extent)
         .map_err(|_| TetError::Validation("dataset axis extent does not fit usize".into()))?;
-    let coord = coord_axis_for_label_filter(meta, axis, extent_usize).ok_or_else(|| {
+    let coord = meta.coord_axis(axis, extent).ok_or_else(|| {
         TetError::Validation(format!(
             "`label_filter` requires coordinate labels on axis {axis}"
         ))
@@ -273,24 +282,4 @@ fn build_label_eq_pred(
     }
     let matching: Vec<bool> = coord.labels.iter().map(|l| l == &label_filter.eq).collect();
     Ok(LabelEqPred { axis, matching })
-}
-
-fn coord_axis_for_label_filter(
-    meta: &DatasetMetadataV1,
-    d: usize,
-    extent: usize,
-) -> Option<&crate::catalog::CoordAxisV1> {
-    let coords = meta.coords.as_ref()?;
-    if let Some(names) = &meta.dim_names
-        && let Some(name) = names.get(d)
-        && let Some(c) = coords.get(name)
-    {
-        return Some(c);
-    }
-    if let Some(c) = coords.get(d.to_string().as_str()) {
-        return Some(c);
-    }
-    let mut matches = coords.values().filter(|c| c.labels.len() == extent);
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
 }

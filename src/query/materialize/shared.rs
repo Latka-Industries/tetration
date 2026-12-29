@@ -4,10 +4,13 @@ use std::path::Path;
 
 use memmap2::{Mmap, MmapMut};
 
+use crate::query::decode::chunk_decode::FloatScatter;
 use crate::query::dispatch::accumulate_chunk_read_bytes;
 use crate::query::types::{ReadPlan, TetError};
 
-use super::validate::{validate_full_read_plan_buffer, validate_read_plan_geometry};
+use super::validate::{
+    validate_full_read_plan_buffer, validate_plan_coverage, validate_read_plan_geometry,
+};
 
 pub(crate) const UNSET_MATERIALIZED_MSG: &str =
     "materialized selection has unset elements (chunk payloads vs selection mismatch)";
@@ -47,23 +50,12 @@ pub(crate) fn preview_from_spill_file_pod<T: bytemuck::Pod + Copy>(
     Ok((slice[..cap].to_vec(), logical_len > cap))
 }
 
-pub(crate) fn check_materialized_nan_slice<T: Copy>(
-    out: &[T],
-    is_unset: fn(T) -> bool,
-) -> Result<(), TetError> {
-    if out.iter().any(|&v| is_unset(v)) {
-        return Err(TetError::Validation(UNSET_MATERIALIZED_MSG.into()));
-    }
-    Ok(())
-}
-
 pub(crate) fn materialize_read_plan_pod_le_core<T, F>(
     mmap: &[u8],
     plan: &ReadPlan,
     max_elements: Option<usize>,
     scatter_fill: F,
     unset: T,
-    check_complete: fn(&[T]) -> Result<(), TetError>,
 ) -> Result<(Vec<T>, bool, u64), TetError>
 where
     T: Copy,
@@ -80,9 +72,9 @@ where
     };
     let mut out = vec![unset; buf_len];
     let total_bytes_read_from_disk = scatter_fill(mmap, plan, &mut out)?;
-    // Filtered floats write NaN for non-matches; that is the mask, not a hole.
+    // Filters may drop whole chunks from the plan.
     if plan.cell_filter.is_none() && plan.label_eq.is_none() {
-        check_complete(&out)?;
+        validate_plan_coverage(plan)?;
     }
     Ok((out, truncated, total_bytes_read_from_disk))
 }
@@ -121,18 +113,16 @@ pub(crate) fn spill_byte_len_from_elem_count(
         .ok_or_else(|| TetError::Validation("spill byte length overflow".into()))
 }
 
-type MaterializedCheckFn<T> = fn(&[T]) -> Result<(), TetError>;
-
 pub(crate) fn spill_read_plan_pod_le_impl<T, F>(
     mmap: &[u8],
     plan: &ReadPlan,
     path: &Path,
     byte_len: u64,
     scatter_fill: F,
-    check_complete: Option<MaterializedCheckFn<T>>,
+    check_complete: bool,
 ) -> Result<u64, TetError>
 where
-    T: bytemuck::Pod + Copy,
+    T: bytemuck::Pod + FloatScatter,
     F: Fn(&[u8], &ReadPlan, &mut [T]) -> Result<u64, TetError>,
 {
     use std::fs::OpenOptions;
@@ -155,12 +145,13 @@ where
     };
     let out = bytemuck::cast_slice_mut(out_mmap.as_mut());
     validate_full_read_plan_buffer(plan, out.len())?;
+    // A fresh spill file is zeroed; cells in chunks a filter skipped stay NaN.
+    if plan.is_filtered() {
+        out.fill(T::filtered_mask());
+    }
     let total = scatter_fill(mmap, plan, out)?;
-    if plan.cell_filter.is_none()
-        && plan.label_eq.is_none()
-        && let Some(check) = check_complete
-    {
-        check(out)?;
+    if plan.cell_filter.is_none() && plan.label_eq.is_none() && check_complete {
+        validate_plan_coverage(plan)?;
     }
     out_mmap
         .flush()

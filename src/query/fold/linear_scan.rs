@@ -6,10 +6,7 @@ use std::path::Path;
 
 use crate::catalog::CHUNK_PAYLOAD_CODEC_V1;
 use crate::query::fold::reduction::{ReductionKind, ValueAccum};
-use crate::query::fold::shared::{
-    FoldPreviewBuffer, build_fold_plan_outcome_typed, validate_fold_preview,
-    validate_fold_preview_f64,
-};
+use crate::query::fold::shared::{FoldPreviewBuffer, build_fold_plan_outcome_typed};
 use crate::query::types::{ReadPlan, TetError};
 use crate::utils::dtype::ElementDtype;
 use crate::utils::wire;
@@ -213,11 +210,7 @@ fn fold_window_i32(
     global_offset_elems: usize,
 ) -> bool {
     debug_assert_eq!(window.len() % 4, 0);
-    if matches!(kind, ReductionKind::Count) {
-        acc.push_f32_le_bytes(window, kind);
-    } else {
-        acc.push_i32_le_bytes(window, kind);
-    }
+    acc.push_i32_le_bytes(window, kind);
     if preview.is_empty() {
         false
     } else {
@@ -233,11 +226,7 @@ fn fold_window_i64(
     global_offset_elems: usize,
 ) -> bool {
     debug_assert_eq!(window.len() % 8, 0);
-    if matches!(kind, ReductionKind::Count) {
-        acc.push_f64_le_bytes(window, kind);
-    } else {
-        acc.push_i64_le_bytes(window, kind);
-    }
+    acc.push_i64_le_bytes(window, kind);
     if preview.is_empty() {
         false
     } else {
@@ -262,7 +251,15 @@ fn fold_span_windows(
                 "contiguous payload span length is not a multiple of element size".into(),
             ));
         }
-        saw_preview |= fold_window(&mut acc, window, global_elems);
+        if (window.as_ptr() as usize).is_multiple_of(elem_size) {
+            saw_preview |= fold_window(&mut acc, window, global_elems);
+        } else {
+            // `Vec<u64>` storage is aligned for every element type.
+            let mut aligned = vec![0u64; window.len().div_ceil(8)];
+            let buf = &mut bytemuck::cast_slice_mut::<u64, u8>(&mut aligned)[..window.len()];
+            buf.copy_from_slice(window);
+            saw_preview |= fold_window(&mut acc, buf, global_elems);
+        }
         offset = end;
         global_elems += window.len() / elem_size;
     }
@@ -285,7 +282,7 @@ fn fold_span_file(
     file.seek(SeekFrom::Start(span.start as u64))
         .map_err(|e| TetError::Validation(format!("linear scan seek failed: {e}")))?;
 
-    let win_cap = SCAN_WINDOW_RAW_BYTES.max(elem_size);
+    let win_cap = SCAN_WINDOW_RAW_BYTES.min(span.len).max(elem_size);
     let mut buf = vec![0u8; win_cap];
     let mut acc = ValueAccum::default();
     let mut offset = 0usize;
@@ -362,7 +359,6 @@ fn linear_fold_f32(
         fold_window_f32(acc, window, p.kind, &mut preview, g)
     })?;
     require_nonempty(&acc)?;
-    validate_fold_preview(true, &preview, p.preview_cap)?;
     Ok(build_fold_plan_outcome_typed(
         FoldPreviewBuffer::F32(if p.max_preview == 0 {
             Vec::new()
@@ -384,7 +380,6 @@ fn linear_fold_f64(
         fold_window_f64(acc, window, p.kind, &mut preview, g)
     })?;
     require_nonempty(&acc)?;
-    validate_fold_preview_f64(true, &preview, p.preview_cap)?;
     Ok(build_fold_plan_outcome_typed(
         FoldPreviewBuffer::F64(if p.max_preview == 0 {
             Vec::new()
@@ -428,11 +423,7 @@ fn fold_window_u8(
     preview: &mut [u8],
     global_offset_elems: usize,
 ) -> bool {
-    if matches!(kind, ReductionKind::Count) {
-        acc.push_f32_le_bytes(window, kind);
-    } else {
-        acc.push_u8_le_bytes(window, kind);
-    }
+    acc.push_u8_le_bytes(window, kind);
     if preview.is_empty() {
         false
     } else {
@@ -471,11 +462,7 @@ fn fold_window_u16(
     global_offset_elems: usize,
 ) -> bool {
     debug_assert_eq!(window.len() % 2, 0);
-    if matches!(kind, ReductionKind::Count) {
-        acc.push_f32_le_bytes(window, kind);
-    } else {
-        acc.push_u16_le_bytes(window, kind);
-    }
+    acc.push_u16_le_bytes(window, kind);
     if preview.is_empty() {
         false
     } else {
@@ -491,11 +478,7 @@ fn fold_window_i16(
     global_offset_elems: usize,
 ) -> bool {
     debug_assert_eq!(window.len() % 2, 0);
-    if matches!(kind, ReductionKind::Count) {
-        acc.push_f32_le_bytes(window, kind);
-    } else {
-        acc.push_i16_le_bytes(window, kind);
-    }
+    acc.push_i16_le_bytes(window, kind);
     if preview.is_empty() {
         false
     } else {
@@ -585,18 +568,20 @@ pub(crate) fn fold_read_plan_scalar_linear(
         TetError::Validation("linear scan requires contiguous raw payload span".into())
     })?;
     let n = plan.logical_element_count;
+    let preview_cap = max_preview.min(n);
+    let tiled = preview_cap > 0 && !span_is_row_major(plan);
     let p = LinearFoldParams {
         mmap,
         tet_path,
         span,
         elem_size,
         kind,
-        max_preview,
-        preview_cap: max_preview.min(n),
+        max_preview: if tiled { 0 } else { max_preview },
+        preview_cap: if tiled { 0 } else { preview_cap },
         n,
         total_bytes: u64::try_from(span.len).unwrap_or(u64::MAX),
     };
-    match dtype {
+    let out = match dtype {
         ElementDtype::F32 => linear_fold_f32(&p),
         ElementDtype::F64 => linear_fold_f64(&p),
         ElementDtype::I32 => linear_fold_i32(&p),
@@ -607,7 +592,85 @@ pub(crate) fn fold_read_plan_scalar_linear(
         ElementDtype::U32 => linear_fold_u32(&p),
         ElementDtype::U64 => linear_fold_u64(&p),
         ElementDtype::F16 => linear_fold_f16(&p),
+    }?;
+    if !tiled {
+        return Ok(out);
     }
+    let raw = row_major_prefix(mmap, plan, preview_cap, elem_size)?;
+    let preview = match dtype {
+        ElementDtype::F32 => FoldPreviewBuffer::F32(decode_prefix(&raw)),
+        ElementDtype::F64 => FoldPreviewBuffer::F64(decode_prefix(&raw)),
+        ElementDtype::I32 => FoldPreviewBuffer::I32(decode_prefix(&raw)),
+        ElementDtype::I64 => FoldPreviewBuffer::I64(decode_prefix(&raw)),
+        ElementDtype::U8 => FoldPreviewBuffer::U8(decode_prefix(&raw)),
+        ElementDtype::U16 => FoldPreviewBuffer::U16(decode_prefix(&raw)),
+        ElementDtype::I16 => FoldPreviewBuffer::I16(decode_prefix(&raw)),
+        ElementDtype::U32 => FoldPreviewBuffer::U32(decode_prefix(&raw)),
+        ElementDtype::U64 => FoldPreviewBuffer::U64(decode_prefix(&raw)),
+        ElementDtype::F16 => FoldPreviewBuffer::F16(decode_prefix(&raw)),
+    };
+    Ok(build_fold_plan_outcome_typed(
+        preview,
+        max_preview,
+        n,
+        out.total_bytes_read_from_disk,
+        out.operation,
+    ))
+}
+
+/// True when on-disk chunk order equals logical row-major order: every axis before a
+/// split axis has a chunk extent of 1, and chunks are stored in ascending order.
+fn span_is_row_major(plan: &ReadPlan) -> bool {
+    let (shape, chunk) = (&plan.dataset_shape, &plan.chunk_shape);
+    let mut outer_extent_one = true;
+    for d in 0..shape.len().min(chunk.len()) {
+        if chunk[d] < shape[d] && !outer_extent_one {
+            return false;
+        }
+        outer_extent_one &= chunk[d].min(shape[d]) == 1;
+    }
+    plan.chunks
+        .windows(2)
+        .all(|w| w[0].chunk_index < w[1].chunk_index)
+}
+
+/// First `count` elements of a full selection in logical row-major order.
+fn row_major_prefix(
+    mmap: &[u8],
+    plan: &ReadPlan,
+    count: usize,
+    elem_size: usize,
+) -> Result<Vec<u8>, TetError> {
+    let (shape, chunk) = (&plan.dataset_shape, &plan.chunk_shape);
+    let ndim = shape.len();
+    let offsets: std::collections::HashMap<&[u64], u64> = plan
+        .chunks
+        .iter()
+        .map(|c| (&c.chunk_index[..], c.payload_offset))
+        .collect();
+    let missing = || TetError::Validation("linear scan preview: missing chunk".into());
+    let mut raw = Vec::with_capacity(count * elem_size);
+    let mut coords = vec![0u64; ndim];
+    for li in 0..count {
+        let mut rest = li as u64;
+        for d in (0..ndim).rev() {
+            coords[d] = rest % shape[d];
+            rest /= shape[d];
+        }
+        let key: Vec<u64> = (0..ndim).map(|d| coords[d] / chunk[d]).collect();
+        let base = *offsets.get(&key[..]).ok_or_else(missing)?;
+        let tile = crate::catalog::tile::tile_extent(shape, chunk, &key, ndim);
+        let inner = (0..ndim).fold(0u64, |acc, d| acc * tile[d] + coords[d] % chunk[d]);
+        let start = usize::try_from(base + inner * elem_size as u64).map_err(|_| missing())?;
+        raw.extend_from_slice(span_slice(
+            mmap,
+            ContiguousRawSpan {
+                start,
+                len: elem_size,
+            },
+        )?);
+    }
+    Ok(raw)
 }
 
 fn linear_fold_u32(
@@ -641,11 +704,7 @@ fn fold_window_u32(
     global_offset_elems: usize,
 ) -> bool {
     debug_assert_eq!(window.len() % 4, 0);
-    if matches!(kind, ReductionKind::Count) {
-        acc.push_f32_le_bytes(window, kind);
-    } else {
-        acc.push_u32_le_bytes(window, kind);
-    }
+    acc.push_u32_le_bytes(window, kind);
     if preview.is_empty() {
         false
     } else {
@@ -699,11 +758,7 @@ fn fold_window_u64(
     global_offset_elems: usize,
 ) -> bool {
     debug_assert_eq!(window.len() % 8, 0);
-    if matches!(kind, ReductionKind::Count) {
-        acc.push_f64_le_bytes(window, kind);
-    } else {
-        acc.push_u64_le_bytes(window, kind);
-    }
+    acc.push_u64_le_bytes(window, kind);
     if preview.is_empty() {
         false
     } else {
@@ -734,7 +789,6 @@ fn linear_fold_f16(
         fold_window_f16(acc, window, p.kind, &mut preview, g)
     })?;
     require_nonempty(&acc)?;
-    crate::query::fold::shared::validate_fold_preview_f16(true, &preview, p.preview_cap)?;
     Ok(build_fold_plan_outcome_typed(
         FoldPreviewBuffer::F16(if p.max_preview == 0 {
             Vec::new()
@@ -777,4 +831,10 @@ fn fill_f16_preview(raw: &[u8], preview: &mut [half::f16], global_offset_elems: 
         }
     }
     wrote
+}
+
+fn decode_prefix<T: bytemuck::Pod>(raw: &[u8]) -> Vec<T> {
+    raw.chunks_exact(size_of::<T>())
+        .map(bytemuck::pod_read_unaligned)
+        .collect()
 }

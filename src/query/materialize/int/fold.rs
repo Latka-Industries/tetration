@@ -175,7 +175,8 @@ macro_rules! int_scalar_fold_run {
     ) => {{
         let mut preview = vec![0 as $elem; $preview_cap];
         let mut total_bytes_read_from_disk: u64 = 0;
-        let mut saw_preview = $preview_cap == 0;
+        // A filter may skip every chunk that covers the preview.
+        let mut saw_preview = $preview_cap == 0 || $plan.is_filtered();
         for i in crate::query::fold::fold_policy::chunk_indices_for_fold($plan, $sequential_io) {
             let c = &$plan.chunks[i];
             let chunk_bytes = $visit.visit_chunk_as_f64($mmap, $plan, c, |li, v| {
@@ -191,7 +192,7 @@ macro_rules! int_scalar_fold_run {
             })?;
             accumulate_chunk_read_bytes(&mut total_bytes_read_from_disk, chunk_bytes)?;
         }
-        if $acc.is_empty() && $plan.cell_filter.is_none() {
+        if $acc.is_empty() && !$plan.is_filtered() {
             return Err(TetError::Validation(
                 "operation requires at least one decoded value from the read plan".into(),
             ));
@@ -228,7 +229,8 @@ macro_rules! int_scalar_fold_run {
     ) => {{
         let mut preview = vec![0 as $elem; $preview_cap];
         let mut total_bytes_read_from_disk: u64 = 0;
-        let mut saw_preview = $preview_cap == 0;
+        // A filter may skip every chunk that covers the preview.
+        let mut saw_preview = $preview_cap == 0 || $plan.is_filtered();
         for i in crate::query::fold::fold_policy::chunk_indices_for_fold($plan, $sequential_io) {
             let c = &$plan.chunks[i];
             let chunk_bytes = $visit.visit_chunk_as_f64($mmap, $plan, c, |li, v| {
@@ -244,7 +246,7 @@ macro_rules! int_scalar_fold_run {
             })?;
             accumulate_chunk_read_bytes(&mut total_bytes_read_from_disk, chunk_bytes)?;
         }
-        if $acc.is_empty() && $plan.cell_filter.is_none() {
+        if $acc.is_empty() && !$plan.is_filtered() {
             return Err(TetError::Validation(
                 "operation requires at least one decoded value from the read plan".into(),
             ));
@@ -281,7 +283,8 @@ macro_rules! int_scalar_fold_run {
     ) => {{
         let mut preview = vec![0 as $elem; $preview_cap];
         let mut total_bytes_read_from_disk: u64 = 0;
-        let mut saw_preview = $preview_cap == 0;
+        // A filter may skip every chunk that covers the preview.
+        let mut saw_preview = $preview_cap == 0 || $plan.is_filtered();
         for i in crate::query::fold::fold_policy::chunk_indices_for_fold($plan, $sequential_io) {
             let c = &$plan.chunks[i];
             let chunk_bytes = $visit.visit_chunk_as_f64($mmap, $plan, c, |li, v| {
@@ -297,7 +300,7 @@ macro_rules! int_scalar_fold_run {
             })?;
             accumulate_chunk_read_bytes(&mut total_bytes_read_from_disk, chunk_bytes)?;
         }
-        if $acc.is_empty() && $plan.cell_filter.is_none() {
+        if $acc.is_empty() && !$plan.is_filtered() {
             return Err(TetError::Validation(
                 "operation requires at least one decoded value from the read plan".into(),
             ));
@@ -334,7 +337,8 @@ macro_rules! int_scalar_fold_run {
     ) => {{
         let mut preview = vec![0 as $elem; $preview_cap];
         let mut total_bytes_read_from_disk: u64 = 0;
-        let mut saw_preview = $preview_cap == 0;
+        // A filter may skip every chunk that covers the preview.
+        let mut saw_preview = $preview_cap == 0 || $plan.is_filtered();
         for i in crate::query::fold::fold_policy::chunk_indices_for_fold($plan, $sequential_io) {
             let c = &$plan.chunks[i];
             let chunk_bytes = $visit.visit_chunk_as_f64($mmap, $plan, c, |li, v| {
@@ -350,7 +354,7 @@ macro_rules! int_scalar_fold_run {
             })?;
             accumulate_chunk_read_bytes(&mut total_bytes_read_from_disk, chunk_bytes)?;
         }
-        if $acc.is_empty() && $plan.cell_filter.is_none() {
+        if $acc.is_empty() && !$plan.is_filtered() {
             return Err(TetError::Validation(
                 "operation requires at least one decoded value from the read plan".into(),
             ));
@@ -387,7 +391,8 @@ macro_rules! int_scalar_fold_run {
     ) => {{
         let mut preview = vec![0 as $elem; $preview_cap];
         let mut total_bytes_read_from_disk: u64 = 0;
-        let mut saw_preview = $preview_cap == 0;
+        // A filter may skip every chunk that covers the preview.
+        let mut saw_preview = $preview_cap == 0 || $plan.is_filtered();
         for i in crate::query::fold::fold_policy::chunk_indices_for_fold($plan, $sequential_io) {
             let c = &$plan.chunks[i];
             let chunk_bytes = $visit.visit_chunk_as_f64($mmap, $plan, c, |li, v| {
@@ -403,7 +408,7 @@ macro_rules! int_scalar_fold_run {
             })?;
             accumulate_chunk_read_bytes(&mut total_bytes_read_from_disk, chunk_bytes)?;
         }
-        if $acc.is_empty() && $plan.cell_filter.is_none() {
+        if $acc.is_empty() && !$plan.is_filtered() {
             return Err(TetError::Validation(
                 "operation requires at least one decoded value from the read plan".into(),
             ));
@@ -440,7 +445,8 @@ macro_rules! int_scalar_fold_run {
     ) => {{
         let mut preview = vec![0 as $elem; $preview_cap];
         let mut total_bytes_read_from_disk: u64 = 0;
-        let mut saw_preview = $preview_cap == 0;
+        // A filter may skip every chunk that covers the preview.
+        let mut saw_preview = $preview_cap == 0 || $plan.is_filtered();
         for i in crate::query::fold::fold_policy::chunk_indices_for_fold($plan, $sequential_io) {
             let c = &$plan.chunks[i];
             let chunk_bytes = $visit.visit_chunk_as_f64($mmap, $plan, c, |li, v| {
@@ -456,7 +462,7 @@ macro_rules! int_scalar_fold_run {
             })?;
             accumulate_chunk_read_bytes(&mut total_bytes_read_from_disk, chunk_bytes)?;
         }
-        if $acc.is_empty() && $plan.cell_filter.is_none() {
+        if $acc.is_empty() && !$plan.is_filtered() {
             return Err(TetError::Validation(
                 "operation requires at least one decoded value from the read plan".into(),
             ));
@@ -493,7 +499,8 @@ macro_rules! int_scalar_fold_run {
     ) => {{
         let mut preview = vec![0 as $elem; $preview_cap];
         let mut total_bytes_read_from_disk: u64 = 0;
-        let mut saw_preview = $preview_cap == 0;
+        // A filter may skip every chunk that covers the preview.
+        let mut saw_preview = $preview_cap == 0 || $plan.is_filtered();
         for i in crate::query::fold::fold_policy::chunk_indices_for_fold($plan, $sequential_io) {
             let c = &$plan.chunks[i];
             let chunk_bytes = $visit.visit_chunk_as_f64($mmap, $plan, c, |li, v| {
@@ -509,7 +516,7 @@ macro_rules! int_scalar_fold_run {
             })?;
             accumulate_chunk_read_bytes(&mut total_bytes_read_from_disk, chunk_bytes)?;
         }
-        if $acc.is_empty() && $plan.cell_filter.is_none() {
+        if $acc.is_empty() && !$plan.is_filtered() {
             return Err(TetError::Validation(
                 "operation requires at least one decoded value from the read plan".into(),
             ));
@@ -616,12 +623,7 @@ macro_rules! int_scalar_fold_arm_value {
             kind;
             acc;
             sequential_io;
-            on_value: |acc: &mut ValueAccum, _li, v, kind| match kind {
-                ReductionKind::NanCount => acc.push_nan_f64(v),
-                ReductionKind::InfCount => acc.push_inf_f64(v),
-                ReductionKind::NullCount { fill } => acc.push_null_f64(v, fill),
-                _ => acc.push_f64(v),
-            },
+            on_value: |acc: &mut ValueAccum, _li, v, kind| acc.push_kind(v, kind),
             finish => acc.finish_scalar(kind)
         )
     }};

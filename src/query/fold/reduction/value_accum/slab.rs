@@ -9,7 +9,10 @@ impl ValueAccum {
         if raw.is_empty() {
             return;
         }
-        let vals: &[f32] = bytemuck::cast_slice(raw);
+        let Ok(vals) = bytemuck::try_cast_slice::<u8, f32>(raw) else {
+            let aligned: Vec<f32> = copy_unaligned(raw);
+            return self.push_f32_le_bytes(bytemuck::cast_slice(&aligned), kind);
+        };
         match kind {
             ReductionKind::Count => {
                 self.count += vals.len();
@@ -80,7 +83,10 @@ impl ValueAccum {
         if raw.is_empty() {
             return;
         }
-        let vals: &[f64] = bytemuck::cast_slice(raw);
+        let Ok(vals) = bytemuck::try_cast_slice::<u8, f64>(raw) else {
+            let aligned: Vec<f64> = copy_unaligned(raw);
+            return self.push_f64_le_bytes(bytemuck::cast_slice(&aligned), kind);
+        };
         match kind {
             ReductionKind::Count => {
                 self.count += vals.len();
@@ -148,7 +154,10 @@ impl ValueAccum {
         if raw.is_empty() {
             return;
         }
-        let vals: &[i32] = bytemuck::cast_slice(raw);
+        let Ok(vals) = bytemuck::try_cast_slice::<u8, i32>(raw) else {
+            let aligned: Vec<i32> = copy_unaligned(raw);
+            return self.push_i32_le_bytes(bytemuck::cast_slice(&aligned), kind);
+        };
         match kind {
             ReductionKind::Count | ReductionKind::NanCount | ReductionKind::InfCount => {
                 self.count += vals.len();
@@ -251,7 +260,10 @@ impl ValueAccum {
         if raw.is_empty() {
             return;
         }
-        let vals: &[i64] = bytemuck::cast_slice(raw);
+        let Ok(vals) = bytemuck::try_cast_slice::<u8, i64>(raw) else {
+            let aligned: Vec<i64> = copy_unaligned(raw);
+            return self.push_i64_le_bytes(bytemuck::cast_slice(&aligned), kind);
+        };
         match kind {
             ReductionKind::Count | ReductionKind::NanCount | ReductionKind::InfCount => {
                 self.count += vals.len();
@@ -303,7 +315,10 @@ impl ValueAccum {
         if raw.is_empty() {
             return;
         }
-        let vals: &[u32] = bytemuck::cast_slice(raw);
+        let Ok(vals) = bytemuck::try_cast_slice::<u8, u32>(raw) else {
+            let aligned: Vec<u32> = copy_unaligned(raw);
+            return self.push_u32_le_bytes(bytemuck::cast_slice(&aligned), kind);
+        };
         match kind {
             ReductionKind::Count | ReductionKind::NanCount | ReductionKind::InfCount => {
                 self.count += vals.len();
@@ -355,7 +370,10 @@ impl ValueAccum {
         if raw.is_empty() {
             return;
         }
-        let vals: &[u64] = bytemuck::cast_slice(raw);
+        let Ok(vals) = bytemuck::try_cast_slice::<u8, u64>(raw) else {
+            let aligned: Vec<u64> = copy_unaligned(raw);
+            return self.push_u64_le_bytes(bytemuck::cast_slice(&aligned), kind);
+        };
         match kind {
             ReductionKind::Count | ReductionKind::NanCount | ReductionKind::InfCount => {
                 self.count += vals.len();
@@ -407,7 +425,10 @@ impl ValueAccum {
         if raw.is_empty() {
             return;
         }
-        let vals: &[i16] = bytemuck::cast_slice(raw);
+        let Ok(vals) = bytemuck::try_cast_slice::<u8, i16>(raw) else {
+            let aligned: Vec<i16> = copy_unaligned(raw);
+            return self.push_i16_le_bytes(bytemuck::cast_slice(&aligned), kind);
+        };
         match kind {
             ReductionKind::Count | ReductionKind::NanCount | ReductionKind::InfCount => {
                 self.count += vals.len();
@@ -459,7 +480,10 @@ impl ValueAccum {
         if raw.is_empty() {
             return;
         }
-        let vals: &[u16] = bytemuck::cast_slice(raw);
+        let Ok(vals) = bytemuck::try_cast_slice::<u8, u16>(raw) else {
+            let aligned: Vec<u16> = copy_unaligned(raw);
+            return self.push_u16_le_bytes(bytemuck::cast_slice(&aligned), kind);
+        };
         match kind {
             ReductionKind::Count | ReductionKind::NanCount | ReductionKind::InfCount => {
                 self.count += vals.len();
@@ -511,7 +535,10 @@ impl ValueAccum {
         if raw.is_empty() {
             return;
         }
-        let vals: &[half::f16] = bytemuck::cast_slice(raw);
+        let Ok(vals) = bytemuck::try_cast_slice::<u8, half::f16>(raw) else {
+            let aligned: Vec<half::f16> = copy_unaligned(raw);
+            return self.push_f16_le_bytes(bytemuck::cast_slice(&aligned), kind);
+        };
         match kind {
             ReductionKind::Count => {
                 self.count += vals.len();
@@ -564,4 +591,11 @@ impl ValueAccum {
             }
         }
     }
+}
+
+/// Copy elements out of a misaligned byte slice into aligned storage.
+fn copy_unaligned<T: bytemuck::Pod>(raw: &[u8]) -> Vec<T> {
+    raw.chunks_exact(size_of::<T>())
+        .map(bytemuck::pod_read_unaligned)
+        .collect()
 }

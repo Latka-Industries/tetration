@@ -56,6 +56,21 @@ pub fn operation_is_shard_mergeable(op: &Operation) -> bool {
     !op.requires_materialize() && !op.requires_transform()
 }
 
+/// Fold kind for a mergeable op, refusing shapes the scalar partial cannot represent.
+pub(super) fn shard_fold_kind(op: &Operation) -> Result<ReductionKind, TetError> {
+    if !op.axes().is_empty() {
+        return Err(TetError::Validation(
+            "sharded folds support scalar reductions only (no axes, group_by, or window)".into(),
+        ));
+    }
+    if matches!(op, Operation::NullCount { fill: None, .. }) {
+        return Err(TetError::Validation(
+            "null_count requires `fill` in the query or dataset attr (_FillValue, missing_value, fill_value)".into(),
+        ));
+    }
+    Ok(ReductionKind::from(op))
+}
+
 /// True when `op` uses the dense-shard path (tier-C materialize or transform) under 0.7.2.
 ///
 /// Selection-only documents (no operation) are also dense-distributable at the harness layer.
@@ -79,7 +94,7 @@ pub fn merge_fold_partials(
             "operation is not shard-mergeable (tier-C or transform)".into(),
         ));
     }
-    let kind = ReductionKind::from(op);
+    let kind = shard_fold_kind(op)?;
     let mut dst_value = ValueAccum::from_wire(&dst.value);
     dst_value.merge_from(&ValueAccum::from_wire(&src.value));
     dst.value = dst_value.to_wire();
@@ -125,7 +140,7 @@ pub fn finish_fold_partial(
             "operation is not shard-mergeable (tier-C or transform)".into(),
         ));
     }
-    let kind = ReductionKind::from(op);
+    let kind = shard_fold_kind(op)?;
     let fields: crate::query::types::OperationPreviewFields = match kind {
         ReductionKind::ArgMin | ReductionKind::ArgMax => {
             let arg = state

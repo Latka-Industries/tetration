@@ -21,8 +21,41 @@ pub struct DenseShardPartial {
     /// Logical indices written by this shard (same length as [`Self::values_f32`]).
     pub indices: Vec<u64>,
     /// f32 values parallel to [`Self::indices`] (0.7.2 harness: f32 only).
+    #[serde(with = "wire_f32s")]
     pub values_f32: Vec<f32>,
     pub bytes_read: u64,
+}
+
+/// JSON has no NaN or infinity, so those travel as strings.
+mod wire_f32s {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    #[derive(serde::Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Repr {
+        Num(f32),
+        Text(String),
+    }
+
+    pub(super) fn serialize<S: Serializer>(vals: &[f32], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(vals.iter().map(|&v| {
+            if v.is_finite() {
+                Repr::Num(v)
+            } else {
+                Repr::Text(v.to_string())
+            }
+        }))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<f32>, D::Error> {
+        Vec::<Repr>::deserialize(d)?
+            .into_iter()
+            .map(|r| match r {
+                Repr::Num(v) => Ok(v),
+                Repr::Text(t) => t.parse().map_err(D::Error::custom),
+            })
+            .collect()
+    }
 }
 
 impl DenseShardPartial {

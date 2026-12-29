@@ -39,13 +39,6 @@ impl PartialFoldVisit {
         }
     }
 
-    fn push_value(self, cell: &mut reduction::ValueAccum, v: f64) {
-        match self {
-            Self::F32 => cell.push(v as f32),
-            Self::F64 => cell.push_f64(v),
-        }
-    }
-
     fn push_arg(
         self,
         cell: &mut reduction::ArgIndexAccum,
@@ -63,19 +56,6 @@ impl PartialFoldVisit {
         match self {
             Self::F32 => write_disjoint_preview_f32(preview_addr, preview_len, li, v as f32),
             Self::F64 => write_disjoint_preview_f64(preview_addr, preview_len, li, v),
-        }
-    }
-
-    fn validate_preview(
-        self,
-        saw_any: bool,
-        f32_preview: &[f32],
-        f64_preview: &[f64],
-        preview_cap: usize,
-    ) -> Result<(), TetError> {
-        match self {
-            Self::F32 => shared::validate_fold_preview(saw_any, f32_preview, preview_cap),
-            Self::F64 => shared::validate_fold_preview_f64(saw_any, f64_preview, preview_cap),
         }
     }
 }
@@ -207,7 +187,7 @@ fn parallel_partial_value(
                         return Ok(());
                     }
                     let (oi, _) = reduced_cell_index(li, ctx.shape, ctx.layout)?;
-                    ctx.visit.push_value(&mut cells[oi], v);
+                    cells[oi].push_kind(v, ctx.kind);
                     Ok(())
                 })?;
                 Ok(PartialChunkValue {
@@ -281,7 +261,7 @@ fn parallel_partial_axis_fold(
         _ => parallel_partial_value(&ctx, workers)?,
     };
 
-    visit.validate_preview(work.saw_any, &f32_preview, &f64_preview, preview_cap)?;
+    shared::require_fold_input(plan.is_filtered() || work.saw_any)?;
 
     match visit {
         PartialFoldVisit::F32 => Ok(shared::build_fold_plan_outcome(

@@ -22,6 +22,10 @@ shards. Not a cluster scheduler.
 | `execute_sharded_materialize_multiprocess` / `execute_sharded_tier_c_multiprocess` | Spawn N workers; assemble dense / finish tier-C |
 | `refuse_distributed_spill` | Spill/sidecar/switch write targets → clear error |
 
+Sharded folds are scalar only; per-axis, `group_by`, and `window` reductions are refused.
+Workers rebuild `filter` / `label_filter` from the job document. NaN and infinity travel
+as the JSON strings `"NaN"`, `"inf"`, and `"-inf"`.
+
 ## Pin rule
 
 Workers open the **same** `(generation, object_key, object_len)` from [`WorkerPinV1`].

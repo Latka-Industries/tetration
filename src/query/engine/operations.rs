@@ -242,6 +242,29 @@ fn run_materialize_required_operation(
         dtype,
         execution,
     } = *input;
+    // A dense integer buffer cannot mark rejected cells unambiguously, so filtered
+    // integer stats read the kept cells directly and preview them like a filtered fold.
+    if dtype.is_integer() && (plan.cell_filter.is_some() || plan.label_eq.is_some()) {
+        let (values, bytes) = materialize::stats::filtered_values_as_f64(mmap, plan, dtype)?;
+        let operation = materialize::stats::run_tier_c_values(values, plan, op)?;
+        let policy =
+            fold::fold_policy::FoldIoPolicy::resolve(plan, budget, execution, dtype, false)?;
+        let kind = fold::reduction::ReductionKind::Count;
+        let mut folded =
+            dispatch::scalar_fold(mmap, plan, max_preview, kind, dtype, &policy, None)?;
+        folded.mask_filtered_preview(plan)?;
+        folded.operation = operation;
+        folded.total_bytes_read_from_disk = bytes;
+        return Ok(fold_outcome_to_preview(FoldPreviewInput {
+            folded,
+            strategy: budget::MemoryStrategy::InMemoryMaterialize,
+            budget: *budget,
+            plan,
+            dtype,
+            fold_policy: policy,
+            device_route: device::resolve_device_route(execution, plan, dtype, Some(op)),
+        }));
+    }
     let materialized =
         materialize::materialize_logical_selection(mmap, plan, budget, allowlist, dtype)?;
     let bundle = materialize::preview_from_materialized(
@@ -526,7 +549,7 @@ fn build_fold_operation_preview(
     )?;
     if let Some(window) = window {
         let kind = fold::reduction::ReductionKind::from(op);
-        let folded =
+        let mut folded =
             fold::window::fold_read_plan_window_operation(&fold::window::WindowFoldInput {
                 mmap,
                 plan,
@@ -537,6 +560,7 @@ fn build_fold_operation_preview(
                 dtype,
                 policy: &fold_policy,
             })?;
+        folded.mask_filtered_preview(plan)?;
         let device_route = device::resolve_device_route(execution, plan, dtype, Some(op));
         let mut preview = fold_outcome_to_preview(FoldPreviewInput {
             folded,
@@ -553,7 +577,7 @@ fn build_fold_operation_preview(
         return Ok(preview);
     }
     if let Some(kind) = scalar_reduction_kind(op) {
-        let (folded, device_route) = try_gpu_scalar_fold_or_cpu(&GpuScalarFoldInput {
+        let (mut folded, device_route) = try_gpu_scalar_fold_or_cpu(&GpuScalarFoldInput {
             mmap,
             plan,
             max_preview,
@@ -564,6 +588,7 @@ fn build_fold_operation_preview(
             execution,
             op,
         })?;
+        folded.mask_filtered_preview(plan)?;
         return Ok(fold_outcome_to_preview(FoldPreviewInput {
             folded,
             strategy: budget::MemoryStrategy::StreamingFold,
@@ -575,7 +600,7 @@ fn build_fold_operation_preview(
         }));
     }
     let kind = fold::reduction::ReductionKind::from(op);
-    let folded = dispatch::partial_fold(
+    let mut folded = dispatch::partial_fold(
         mmap,
         plan,
         max_preview,
@@ -584,6 +609,7 @@ fn build_fold_operation_preview(
         dtype,
         &fold_policy,
     )?;
+    folded.mask_filtered_preview(plan)?;
     let device_route = device::resolve_device_route(execution, plan, dtype, Some(op));
     Ok(fold_outcome_to_preview(FoldPreviewInput {
         folded,

@@ -96,7 +96,7 @@ fn fold_read_plan_partial_operation_impl(
     let preview_cap = max_preview.min(n);
     let mut f32_preview = vec![f32::NAN; preview_cap];
     let mut f64_preview = vec![f64::NAN; preview_cap];
-    let mut saw_any = false;
+    let mut saw_any = plan.is_filtered();
     let mut total_bytes_read_from_disk: u64 = 0;
 
     let mut ctx = PartialFoldCtx {
@@ -118,7 +118,7 @@ fn fold_read_plan_partial_operation_impl(
     };
 
     if f64_path {
-        shared::validate_fold_preview_f64(saw_any, &f64_preview, preview_cap)?;
+        shared::require_fold_input(saw_any)?;
         Ok(shared::build_fold_plan_outcome_typed(
             shared::FoldPreviewBuffer::F64(f64_preview),
             max_preview,
@@ -127,7 +127,7 @@ fn fold_read_plan_partial_operation_impl(
             operation,
         ))
     } else {
-        shared::validate_fold_preview(saw_any, &f32_preview, preview_cap)?;
+        shared::require_fold_input(saw_any)?;
         Ok(shared::build_fold_plan_outcome(
             f32_preview,
             max_preview,
@@ -209,7 +209,7 @@ fn run_partial_f32(
                         }
                         let coords = indexing::coords_from_linear_row_major(li, ctx.shape)?;
                         let oi = ctx.layout.reduced_index(&coords)?;
-                        cells[oi].push(v);
+                        cells[oi].push_kind(f64::from(v), ctx.kind);
                         Ok(())
                     })?;
                 dispatch::accumulate_chunk_read_bytes(ctx.total_bytes, chunk_bytes)?;
@@ -296,7 +296,7 @@ fn run_partial_f64(
                         }
                         let coords = indexing::coords_from_linear_row_major(li, ctx.shape)?;
                         let oi = ctx.layout.reduced_index(&coords)?;
-                        cells[oi].push_f64(v);
+                        cells[oi].push_kind(v, ctx.kind);
                         Ok(())
                     })?;
                 dispatch::accumulate_chunk_read_bytes(ctx.total_bytes, chunk_bytes)?;

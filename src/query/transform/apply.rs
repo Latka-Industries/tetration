@@ -219,7 +219,7 @@ fn spill_transformed<T, F>(
     scatter: F,
 ) -> Result<u64, TetError>
 where
-    T: bytemuck::Pod + Copy,
+    T: bytemuck::Pod + crate::query::decode::chunk_decode::FloatScatter,
     F: Fn(&[u8], &ReadPlan, &mut [T], &mut TransformWarnings) -> Result<u64, TetError>,
 {
     let bag = RefCell::new(std::mem::take(warnings));
@@ -229,7 +229,7 @@ where
         path,
         byte_len,
         |mmap, plan, out| scatter(mmap, plan, out, &mut bag.borrow_mut()),
-        None, // intentional NaNs from div-by-zero; skip materialized completeness check
+        false,
     )?;
     *warnings = bag.into_inner();
     Ok(bytes)

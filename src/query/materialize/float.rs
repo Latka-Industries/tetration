@@ -10,8 +10,8 @@ use crate::query::{
 };
 
 use super::shared::{
-    check_materialized_nan_slice, materialize_into_vec_dispatch, materialize_read_plan_pod_le_core,
-    scatter_fill_chunks, spill_byte_len_from_elem_count, spill_read_plan_pod_le_impl,
+    materialize_into_vec_dispatch, materialize_read_plan_pod_le_core, scatter_fill_chunks,
+    spill_byte_len_from_elem_count, spill_read_plan_pod_le_impl,
 };
 
 /// Per-dtype materialize / spill / fold / preview for `f16` and `f64`.
@@ -27,7 +27,6 @@ macro_rules! define_float_materialize {
         backing $backing:ident;
         preview_variant $preview_variant:ident;
         core_fn $core_fn:ident;
-        check_fn $check_fn:ident;
         scatter_fn $scatter_fn:ident;
         read_fn $read_fn:ident;
         spill_fn $spill_fn:ident;
@@ -37,24 +36,13 @@ macro_rules! define_float_materialize {
         preview_spill_fn $preview_spill_fn:ident;
         promote |$v:ident| $promote:expr;
     ) => {
-        fn $check_fn(out: &[$elem]) -> Result<(), TetError> {
-            check_materialized_nan_slice(out, <$elem>::is_nan)
-        }
-
         pub(crate) fn $core_fn(
             mmap: &[u8],
             plan: &ReadPlan,
             max_elements: Option<usize>,
             scatter_fill: fn(&[u8], &ReadPlan, &mut [$elem]) -> Result<u64, TetError>,
         ) -> Result<(Vec<$elem>, bool, u64), TetError> {
-            materialize_read_plan_pod_le_core(
-                mmap,
-                plan,
-                max_elements,
-                scatter_fill,
-                <$elem>::NAN,
-                $check_fn,
-            )
+            materialize_read_plan_pod_le_core(mmap, plan, max_elements, scatter_fill, <$elem>::NAN)
         }
 
         /// Decode planned raw `$type_label` chunk payloads (little-endian) into **logical row-major**
@@ -93,7 +81,7 @@ macro_rules! define_float_materialize {
         /// Same validation failures as [`$read_fn`], plus I/O or mmap errors on `path`.
         pub fn $spill_fn(mmap: &[u8], plan: &ReadPlan, path: &Path) -> Result<u64, TetError> {
             let byte_len = spill_byte_len_from_elem_count(plan.logical_element_count, $bytes_from)?;
-            spill_read_plan_pod_le_impl(mmap, plan, path, byte_len, $scatter_fn, Some($check_fn))
+            spill_read_plan_pod_le_impl(mmap, plan, path, byte_len, $scatter_fn, true)
         }
 
         pub(crate) fn $fold_fn(
@@ -134,15 +122,10 @@ macro_rules! define_float_materialize {
                                 TetError::Validation("total bytes read overflow".into())
                             })?;
                     }
-                    if acc.is_empty() && plan.cell_filter.is_none() {
+                    if acc.is_empty() && !plan.is_filtered() {
                         return Err(TetError::Validation(
                             "operation requires at least one decoded value from the read plan"
                                 .into(),
-                        ));
-                    }
-                    if preview_cap > 0 && preview.iter().any(|v| v.is_nan()) {
-                        return Err(TetError::Validation(
-                            "materialized selection has unset preview elements".into(),
                         ));
                     }
                     acc.finish_scalar(kind, n).into()
@@ -154,7 +137,7 @@ macro_rules! define_float_materialize {
                         let chunk_bytes = $visit(mmap, plan, c, |li, v| {
                             let $v = v;
                             if crate::query::types::fold_keeps_element(plan, li, $promote) {
-                                acc.push_f64($promote);
+                                acc.push_kind($promote, kind);
                             }
                             if li < preview_cap {
                                 preview[li] = v;
@@ -167,15 +150,10 @@ macro_rules! define_float_materialize {
                                 TetError::Validation("total bytes read overflow".into())
                             })?;
                     }
-                    if acc.is_empty() && plan.cell_filter.is_none() {
+                    if acc.is_empty() && !plan.is_filtered() {
                         return Err(TetError::Validation(
                             "operation requires at least one decoded value from the read plan"
                                 .into(),
-                        ));
-                    }
-                    if preview_cap > 0 && preview.iter().any(|v| v.is_nan()) {
-                        return Err(TetError::Validation(
-                            "materialized selection has unset preview elements".into(),
                         ));
                     }
                     acc.finish_scalar(kind).into()
@@ -240,7 +218,6 @@ define_float_materialize! {
     backing LogicalF16Backing;
     preview_variant F16;
     core_fn materialize_read_plan_f16_le_core;
-    check_fn check_materialized_complete_f16;
     scatter_fn materialize_scatter_fill_f16;
     read_fn materialize_read_plan_f16_le;
     spill_fn spill_read_plan_f16_le;
@@ -262,7 +239,6 @@ define_float_materialize! {
     backing LogicalF64Backing;
     preview_variant F64;
     core_fn materialize_read_plan_f64_le_core;
-    check_fn check_materialized_complete_f64;
     scatter_fn materialize_scatter_fill_f64;
     read_fn materialize_read_plan_f64_le;
     spill_fn spill_read_plan_f64_le;

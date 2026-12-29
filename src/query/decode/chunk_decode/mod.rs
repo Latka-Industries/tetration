@@ -24,6 +24,7 @@ pub(crate) use visit::{
 };
 
 pub(crate) use scatter::{
+    FloatScatter, IntScatter, integer_filter_mask_for_plan, mask_float_preview, mask_int_preview,
     scatter_chunk_into_plan, scatter_chunk_into_plan_f16, scatter_chunk_into_plan_f64,
     scatter_chunk_into_plan_i16, scatter_chunk_into_plan_i32, scatter_chunk_into_plan_i64,
     scatter_chunk_into_plan_u8, scatter_chunk_into_plan_u16, scatter_chunk_into_plan_u32,
