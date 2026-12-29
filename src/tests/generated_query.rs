@@ -749,14 +749,16 @@ fn window_query(g: &mut Gen, ds: &Dataset, nth: usize) -> Query {
             }
         }
     }
-    // `actual` reads a null boolean cell as NaN.
+    // `actual` reads a null boolean or index cell as NaN.
     let want = cells
         .iter()
         .zip(&real)
-        .map(|(c, &r)| match k {
-            _ if r >= min_count => reference(k, c),
-            K::ArgMin | K::ArgMax => 0.0,
-            _ => f64::NAN,
+        .map(|(c, &r)| {
+            if r >= min_count {
+                reference(k, c)
+            } else {
+                f64::NAN
+            }
         })
         .collect();
     s.finish(ds, Some(op), Some(wide(&out)), want)

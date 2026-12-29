@@ -71,7 +71,11 @@ impl Fixture {
             .execution
             .unwrap();
         assert_eq!(ex.fold_parallel, Some(parallel));
-        let idx = |v: Vec<u64>| v.into_iter().map(|i| i as f64).collect();
+        let idx = |v: Vec<Option<u64>>| {
+            v.into_iter()
+                .map(|i| i.map_or(f64::NAN, |i| i as f64))
+                .collect()
+        };
         ex.operation_reduced_mean
             .or(ex.operation_reduced_argmin.map(idx))
             .or(ex.operation_reduced_argmax.map(idx))
@@ -106,7 +110,11 @@ impl Fixture {
         })
         .map_err(|e| e.to_string())?
         .operation;
-        let idx = |v: Vec<u64>| v.into_iter().map(|i| i as f64).collect();
+        let idx = |v: Vec<Option<u64>>| {
+            v.into_iter()
+                .map(|i| i.map_or(f64::NAN, |i| i as f64))
+                .collect()
+        };
         let flags = |v: Vec<Option<bool>>| {
             v.into_iter()
                 .map(|b| b.map_or(f64::NAN, |b| f64::from(u8::from(b))))
@@ -241,11 +249,7 @@ fn reference(fx: &Fixture, spec: &WindowSpec, reduce: &[usize], op: K) -> Vec<f6
     let mut emit = |g: &[(usize, usize)], w: &[Option<usize>]| {
         let real = w.iter().flatten().count() * g.len();
         if (real as u64) < spec.min_count {
-            out.push(if matches!(op, K::ArgMin | K::ArgMax) {
-                0.0
-            } else {
-                f64::NAN
-            });
+            out.push(f64::NAN);
             return;
         }
         let mut cells = Vec::new();

@@ -176,3 +176,162 @@ fn filtered_out_boolean_window_is_null_but_per_axis_stays_bool() {
         assert_eq!(ex.operation_all_finite, Some(true));
     }
 }
+
+/// `(wire key, field stem)` for both index reductions.
+const ARG_OPS: [(&str, &str); 2] = [("arg_min", "argmin"), ("arg_max", "argmax")];
+
+/// Run `query` on the sequential, parallel, and out-of-core paths.
+fn every_path(fx: &Fixture, query: &Value) -> Vec<QueryResponse> {
+    use crate::query::fold::fold_policy::with_out_of_core;
+    let mut out = vec![fx.run(query, false), fx.run(query, true)];
+    let ooc = with_out_of_core(|| fx.run(query, false));
+    assert_eq!(
+        ooc.execution.as_ref().unwrap().io_regime,
+        Some("out_of_core")
+    );
+    out.push(ooc);
+    out
+}
+
+#[test]
+fn scalar_arg_index_distinguishes_null_from_absent() {
+    let fx = Fixture::new(&[2, 3], &[1, 2], &[4.0, 5.0, 6.0, 1.0, 2.0, 3.0]);
+    for (op, stem) in ARG_OPS {
+        let field = format!("operation_{stem}_index");
+        let key = format!("{stem}_index");
+        let other = if stem == "argmin" {
+            "operation_argmax_index"
+        } else {
+            "operation_argmin_index"
+        };
+
+        let q = json!({"filter": {"gt": 100}, op: []});
+        let (line, data) = job_step(&fx.path, &q);
+        assert_kv(&line, &key, "null");
+        assert!(data.get(other).is_none());
+        for resp in every_path(&fx, &q) {
+            let ex = resp.execution.as_ref().unwrap();
+            assert_eq!(
+                ex.operation_argmin_index.or(ex.operation_argmax_index),
+                Some(None)
+            );
+            assert_json(&resp, &data, &field, &Value::Null);
+            for format in [Fmt::Json, Fmt::Stats] {
+                assert!(execution_json(&resp, format).get(other).is_none());
+            }
+            assert_kv(&render(&resp, Fmt::Quiet), &key, "null");
+            assert_table_row(&resp, &key, "null");
+        }
+
+        let q = json!({op: []});
+        let want = if op == "arg_min" { 3 } else { 2 };
+        let (line, data) = job_step(&fx.path, &q);
+        assert_kv(&line, &key, &want.to_string());
+        for resp in every_path(&fx, &q) {
+            assert_json(&resp, &data, &field, &json!(want));
+        }
+    }
+
+    // A missing field is still an error for text output.
+    let mut resp = fx.run(&json!({"arg_min": []}), false);
+    resp.execution.as_mut().unwrap().operation_argmin_index = None;
+    assert!(format_query_response(&resp, Fmt::Quiet).is_err());
+}
+
+#[test]
+fn nan_cells_still_yield_an_arg_index() {
+    let fx = Fixture::new(&[4], &[2], &[0.0, f32::NAN, f32::NAN, f32::NAN]);
+    for (op, stem) in ARG_OPS {
+        for resp in every_path(&fx, &json!({"filter": {"is_null": true}, op: []})) {
+            assert_eq!(
+                execution_json(&resp, Fmt::Json)[format!("operation_{stem}_index")],
+                json!(1)
+            );
+        }
+    }
+}
+
+#[test]
+fn reduced_arg_index_without_cells_is_null() {
+    // The first row is filtered out; both cells of the second row are equal, so
+    // `arg_min` and `arg_max` agree.
+    let fx = Fixture::new(&[2, 2], &[1, 1], &[1.0, 1.0, 9.0, 9.0]);
+    for (op, stem) in ARG_OPS {
+        let field = format!("operation_reduced_{stem}");
+        for q in [
+            json!({"filter": {"gt": 5}, op: [1]}),
+            json!({"filter": {"gt": 5}, "group_by": ["0"], op: []}),
+            json!({
+                "filter": {"gt": 5},
+                "window": {"axis": 1, "size": 2, "mode": "bins", "pad": "0"},
+                op: [],
+            }),
+        ] {
+            let (line, data) = job_step(&fx.path, &q);
+            assert_kv(&line, "values", "[null,0]");
+            for resp in every_path(&fx, &q) {
+                assert_json(&resp, &data, &field, &json!([null, 0]));
+                assert_kv(&render(&resp, Fmt::Quiet), "values", "[null,0]");
+                assert_table_row(&resp, "0", "null");
+                assert_table_row(&resp, "1", "0");
+            }
+        }
+    }
+}
+
+#[test]
+fn label_group_arg_index_without_cells_is_null() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("n.tet");
+    super::fixture::write_group_by_labels_fixture(&path);
+    let fx = Fixture {
+        bytes: std::fs::read(&path).unwrap(),
+        _dir: dir,
+        path,
+    };
+    for (op, stem) in ARG_OPS {
+        // Columns are labeled east, east, west; only the west column holds 3 or 6.
+        let q = json!({
+            "filter": {"eq": 3},
+            "group_by": {"by": "labels", "axes": ["col"]},
+            op: [],
+        });
+        for parallel in [false, true] {
+            let ex = execution_json(&fx.run(&q, parallel), Fmt::Json);
+            let cells = ex[format!("operation_reduced_{stem}")].as_array().unwrap();
+            assert_eq!(cells.len(), 2);
+            assert!(cells[0].is_null() && cells[1].is_u64(), "{cells:?}");
+        }
+    }
+}
+
+#[test]
+fn sharded_arg_index_without_cells_is_null() {
+    use crate::query::distributed::{ShardPartition, execute_sharded_scalar_fold_local};
+    use crate::utils::dtype::ElementDtype;
+    let fx = Fixture::new(&[2, 3], &[1, 2], &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    for (op, _) in ARG_OPS {
+        for (limit, want) in [(100, None), (5, Some(5))] {
+            let q = json!({"dataset": "a", "filter": {"gt": limit}, op: []});
+            let doc = parse_query_json(&q.to_string()).unwrap();
+            let plan = plan_query_with_tet_mmap(&doc, None, &fx.bytes, Some(0))
+                .unwrap()
+                .read_plan
+                .unwrap();
+            let ex = execute_sharded_scalar_fold_local(
+                &fx.bytes,
+                &plan,
+                doc.operation.as_ref().unwrap(),
+                ElementDtype::F32,
+                3,
+                ShardPartition::Interleaved,
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                ex.operation_argmin_index.or(ex.operation_argmax_index),
+                Some(want)
+            );
+        }
+    }
+}

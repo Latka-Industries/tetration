@@ -106,8 +106,8 @@ pub(crate) struct OperationPreviewFields {
     pub nan_count: Option<f64>,
     pub inf_count: Option<f64>,
     pub null_count: Option<f64>,
-    pub argmin_index: Option<u64>,
-    pub argmax_index: Option<u64>,
+    pub argmin_index: Option<Option<u64>>,
+    pub argmax_index: Option<Option<u64>>,
     pub reduced_shape: Option<Vec<u64>>,
     pub reduced_sum: Option<Vec<f64>>,
     pub reduced_mean: Option<Vec<f64>>,
@@ -128,8 +128,8 @@ pub(crate) struct OperationPreviewFields {
     pub reduced_nan_count: Option<Vec<f64>>,
     pub reduced_inf_count: Option<Vec<f64>>,
     pub reduced_null_count: Option<Vec<f64>>,
-    pub reduced_argmin: Option<Vec<u64>>,
-    pub reduced_argmax: Option<Vec<u64>>,
+    pub reduced_argmin: Option<Vec<Option<u64>>>,
+    pub reduced_argmax: Option<Vec<Option<u64>>>,
     /// Row-major `order × order` population covariance (`ddof = 0`).
     pub covariance: Option<Vec<f64>>,
     pub covariance_order: Option<u64>,
@@ -244,10 +244,13 @@ pub struct QueryExecutionPreview {
     pub operation_inf_count: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_null_count: Option<f64>,
+    /// Scalar `arg_min` result. `None` means the operation did not run and the field is
+    /// omitted. `Some(None)` (JSON `null`) means no cells remained to choose from.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub operation_argmin_index: Option<u64>,
+    pub operation_argmin_index: Option<Option<u64>>,
+    /// Scalar `arg_max` result, encoded like [`Self::operation_argmin_index`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub operation_argmax_index: Option<u64>,
+    pub operation_argmax_index: Option<Option<u64>>,
     /// How execution respected memory limits (`streaming_fold`, `capped_in_memory`, `mmap_spill`,
     /// `in_memory_materialize`, `temp_spill_materialize`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -353,10 +356,13 @@ pub struct QueryExecutionPreview {
     pub operation_reduced_inf_count: Option<Vec<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_reduced_null_count: Option<Vec<f64>>,
+    /// One `arg_min` index per output cell. `None` (JSON `null`) marks a cell with no
+    /// input cells or a window below `window.min_count`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub operation_reduced_argmin: Option<Vec<u64>>,
+    pub operation_reduced_argmin: Option<Vec<Option<u64>>>,
+    /// One `arg_max` index per output cell; `None` as in [`Self::operation_reduced_argmin`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub operation_reduced_argmax: Option<Vec<u64>>,
+    pub operation_reduced_argmax: Option<Vec<Option<u64>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_covariance: Option<Vec<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]

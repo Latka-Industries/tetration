@@ -69,6 +69,14 @@ fn filters_survive_skipped_chunks_on_every_path() {
                     }
                     let r = p.run(&format!(r#","filter":{{{filter}}},{op}{exec}"#), 2);
                     assert!(r.read_plan.unwrap().zone_filter_skipped_chunks > 0);
+                    let ex = r.execution.unwrap();
+                    if filter == r#""ge":1000"# {
+                        if op == r#""arg_min":[]"# {
+                            assert_eq!(ex.operation_argmin_index, Some(None));
+                        } else if op == r#""arg_max":[1]"# {
+                            assert_eq!(ex.operation_reduced_argmax, Some(vec![None; 4]));
+                        }
+                    }
                 }
             }
         }

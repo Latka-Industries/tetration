@@ -9,7 +9,7 @@ pub(crate) fn partial_arg_fields(
     out_shape: &[u64],
     cells: &[reduction::ArgIndexAccum],
 ) -> OperationPreviewFields {
-    let indices: Vec<u64> = cells.iter().map(reduction::ArgIndexAccum::index).collect();
+    let indices: Vec<Option<u64>> = cells.iter().map(reduction::ArgIndexAccum::index).collect();
     let mut fields = OperationPreviewFields {
         element_count: Some(element_count),
         reduced_shape: Some(out_shape.to_vec()),

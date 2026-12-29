@@ -318,6 +318,8 @@ fn partial_cells(op: &Operation, ex: &QueryExecutionPreview) -> Result<Vec<Strin
         Operation::AllFinite { .. } => nullable_cells(ex.operation_reduced_all_finite.as_ref()),
         Operation::AnyNan { .. } => nullable_cells(ex.operation_reduced_any_nan.as_ref()),
         Operation::AnyInf { .. } => nullable_cells(ex.operation_reduced_any_inf.as_ref()),
+        Operation::ArgMin { .. } => nullable_cells(ex.operation_reduced_argmin.as_ref()),
+        Operation::ArgMax { .. } => nullable_cells(ex.operation_reduced_argmax.as_ref()),
         _ => Ok(partial_f64_values(op, ex)?
             .into_iter()
             .map(fmt_f64)
@@ -353,14 +355,12 @@ fn partial_f64_values(op: &Operation, ex: &QueryExecutionPreview) -> Result<Vec<
         Operation::Median { .. } => ex.operation_reduced_median.as_ref(),
         Operation::Quantile { .. } => ex.operation_reduced_quantile.as_ref(),
         Operation::Histogram { .. } => ex.operation_reduced_histogram_counts.as_ref(),
-        Operation::AllFinite { .. } | Operation::AnyNan { .. } | Operation::AnyInf { .. } => {
-            unreachable!("partial_cells renders boolean reductions itself")
-        }
-        Operation::ArgMin { .. } => {
-            return Err("table format: arg_min partial values use --format quiet or stats".into());
-        }
-        Operation::ArgMax { .. } => {
-            return Err("table format: arg_max partial values use --format quiet or stats".into());
+        Operation::AllFinite { .. }
+        | Operation::AnyNan { .. }
+        | Operation::AnyInf { .. }
+        | Operation::ArgMin { .. }
+        | Operation::ArgMax { .. } => {
+            unreachable!("partial_cells renders boolean and index reductions itself")
         }
         Operation::Covariance { .. }
         | Operation::Correlation { .. }

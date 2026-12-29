@@ -269,6 +269,7 @@ Shared by `quiet` (also the default for job `query` steps) and `table`:
 - Spill and transform output files: quiet prints `spill=PATH spill_bytes=N`. Table prints the full path as `spill_path`.
 - `align`: quiet prints `op=align with=… axes=[…] aligned=true|false`, plus `mismatched=[…]` for failed axes. Table adds each axis's extents and mismatch reason.
 - `all_finite` / `any_nan` / `any_inf` over axes or windows: quiet prints `values=[true,null]` and table lists one cell per row. `null` marks a window below `min_count`.
+- `arg_min` / `arg_max`: quiet prints `argmin_index=null` or `values=[1,null]`, and table shows the same `null` cells.
 
 Implement new presentation in **`src/query/cli/output/`**; keep planning/execution in **`engine/`**.
 
@@ -579,7 +580,7 @@ The wire format is **flat**: one top-level reduction key per document (`mean`, `
 | `"label_filter": { "axis": "station", "eq": "nyc" }` | Footer coord-label equality (0.6.6). Pandas-style `axis_labels == eq` (all matching positions, not a contiguous slice). Closed keys only (`axis` / `eq`). AND with cell `filter` and geometric `selection`. Optional `coord_label_postings` in `INDEX.json` skip chunks that lack the label (`index_filter_skipped_chunks`); missing index still matches from footer. |
 | `"group_by": ["col"], "sum": []`                                 | One sum per `col` index. Empty reduction axes mean the complement of `group_by`. Together they must cover the rank. Tier-A/B uses `streaming_fold`; `execution.group_count` is the group-axis product. Not valid with `transform`, `covariance`, or `correlation`. |
 | `"group_by": {"by":"labels","axes":["col"]}, "sum": []`          | One sum per distinct `col` coordinate label (0.6.2). Repeated labels collapse. Requires footer `coords` on those axes (fail closed if missing). `group_count` is the product of distinct-label counts. Closed keys only (`by` / `axes`); `by` must be `labels`. |
-| `"window": {"axis":"time","size":3,"mode":"bins"}, "sum": []` | Windowed reduction along one named axis. `mode` is `bins` (non-overlapping chunks of `size`) or `rolling` (length-`size`, stride `step`). Optional closed keys: `pad` (`none`/`0`/`nan`/`fill`), `step` (rolling only; default 1), `align` (`start`/`end`; short-bin side, or rolling overhang under pad), `min_count` (NaN unless enough real cells; `null` for `all_finite`, `any_nan`, and `any_inf`). Empty reduction axes mean reduce only within each window along that axis (other axes kept). Example: extent 5, `size` 2, `bins` → `window_count` 3; same inputs with `rolling` → `window_count` 4. Docs teach **bins** / **rolling** only (not tumbling/sliding). Not a join / SQL `OVER`. Not valid with `group_by`, `transform`, covariance/correlation, or tier-C materialize ops. All wire dtypes (0.6.3). |
+| `"window": {"axis":"time","size":3,"mode":"bins"}, "sum": []` | Windowed reduction along one named axis. `mode` is `bins` (non-overlapping chunks of `size`) or `rolling` (length-`size`, stride `step`). Optional closed keys: `pad` (`none`/`0`/`nan`/`fill`), `step` (rolling only; default 1), `align` (`start`/`end`; short-bin side, or rolling overhang under pad), `min_count` (NaN unless enough real cells; `null` for `all_finite`, `any_nan`, `any_inf`, `arg_min`, and `arg_max`). Empty reduction axes mean reduce only within each window along that axis (other axes kept). Example: extent 5, `size` 2, `bins` → `window_count` 3; same inputs with `rolling` → `window_count` 4. Docs teach **bins** / **rolling** only (not tumbling/sliding). Not a join / SQL `OVER`. Not valid with `group_by`, `transform`, covariance/correlation, or tier-C materialize ops. All wire dtypes (0.6.3). |
 | `"align": {"with":"b","axes":["time","lat"]}` | Alignment check between `dataset` and a second catalog name on the listed axes (0.6.1). Reports whether extents / dim names / coordinate labels agree via `execution.alignment` (mismatch is structured, not silent). Not a join or new array. Closed keys only (`with` / `axes`). Mutually exclusive with selection / filter / group_by / window / reduction / pipeline / spill / write. |
 | `"pipeline": [{"select":[{},{}]}, {"group_by":["1"],"sum":[]}]` | Ordered steps lowered onto the flat document: `select`, `filter`, one reduction (`group_by` or `window` optional), then `spill` (only without a reduction) or `write`. Repeats, unknown steps, and out-of-order stages fail. Maximum eight steps. Cannot be combined with those keys at the top level. |
 | `"covariance": { "axis": 0 }` / `"correlation": 0`               | Rank-2 only; `axis` = observation dimension; `operation_*_order` = variable count                                                                                                                                                                                                                                                                               |
@@ -664,6 +665,16 @@ Reduction keys map to response fields below. **Scalar** = empty axis list (`[]` 
 
 Population **`var` / `std`**, `ddof = 0`. When a filter keeps no cells, `mean`, `min`, `max`, `var`, and `std` return NaN for that result or output cell. **`norm_l2`** is √(sum of squares).
 
+`arg_min` and `arg_max` return JSON `null` when no cells remain, for example when `filter` or `label_filter` rejects every cell behind a result. This holds for scalar, per-axis, `group_by`, and windowed results on every execution path. NaN cells still count as cells, so an all-NaN input returns its lowest index.
+
+| Scalar result | JSON | Rust `operation_argmin_index` / `operation_argmax_index` |
+| ------------- | ---- | -------------------------------------------------------- |
+| Operation did not run | field omitted | `None` |
+| No cells remain | `"operation_argmin_index": null` | `Some(None)` |
+| Index found | `"operation_argmin_index": 3` | `Some(Some(3))` |
+
+Check for the key itself to tell the first two apart; a lookup that defaults to null hides the difference. `operation_reduced_argmin` and `operation_reduced_argmax` put `null` in the affected position (`Vec<Option<u64>>` in Rust).
+
 ### Dtypes
 
 | Wire tag | Name  | Writer | Query execution                                                                                 |
@@ -747,7 +758,7 @@ Supported dtypes: wire tags in [`DATASET_DTYPE_TAG_V1`](../src/catalog/mod.rs) �
 
 `arg_min` and `arg_max` return a position inside the window. Padded windows count pad slots, so with one left pad slot the first real cell is at index 1. An unpadded short bin counts from its first real cell. Ties go to the lowest index.
 
-A window with fewer real cells than `min_count` (default 1) returns NaN for numeric reductions. Pad slots and cells rejected by a filter do not count. `all_finite`, `any_nan`, and `any_inf` return JSON `null` for that window, for example `"operation_reduced_any_nan": [false, null]`. In Rust these fields hold `Vec<Option<bool>>`. Outside windows, boolean reductions always return `true` or `false`.
+A window with fewer real cells than `min_count` (default 1) returns NaN for numeric reductions. Pad slots and cells rejected by a filter do not count. `all_finite`, `any_nan`, `any_inf`, `arg_min`, and `arg_max` return JSON `null` for that window, for example `"operation_reduced_any_nan": [false, null]` or `"operation_reduced_argmin": [1, null]`. In Rust these fields hold `Vec<Option<bool>>` or `Vec<Option<u64>>`. Outside windows, boolean reductions always return `true` or `false`.
 
 ## Operations roadmap (planned)
 

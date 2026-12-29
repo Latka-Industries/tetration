@@ -32,3 +32,5 @@ Output of planning: logical selection shape, dtype, ordered chunk I/O descriptor
 Combines validation result, optional `read_plan`, catalog snapshot, and `execution` block (stats, preview samples, spill paths, warnings).
 
 `operation_reduced_all_finite`, `operation_reduced_any_nan`, and `operation_reduced_any_inf` hold `Vec<Option<bool>>`. `None` serializes as JSON `null` and marks a window below `min_count`.
+
+`operation_argmin_index` and `operation_argmax_index` are `Option<Option<u64>>`: `None` omits the field, and `Some(None)` serializes as `null` when no cells remained. `operation_reduced_argmin` and `operation_reduced_argmax` hold `Vec<Option<u64>>`.

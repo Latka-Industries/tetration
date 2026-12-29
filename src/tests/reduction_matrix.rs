@@ -159,11 +159,11 @@ fn arg_best(cells: &[(usize, f64)], better: fn(f64, f64) -> bool) -> f64 {
         }
     }
     best.or_else(|| cells.iter().copied().min_by_key(|c| c.0))
-        .map_or(0.0, |(i, _)| i as f64)
+        .map_or(f64::NAN, |(i, _)| i as f64)
 }
 
 /// Naive reference over `(index, value)` pairs. `min`, `max`, `arg_min`, and `arg_max`
-/// skip NaN; ties go to the lowest index.
+/// skip NaN; ties go to the lowest index. NaN stands for a null `arg_*` result.
 pub(super) fn reference(op: K, cells: &[(usize, f64)]) -> f64 {
     let v: Vec<f64> = cells.iter().map(|c| c.1).collect();
     let kept: Vec<f64> = v.iter().copied().filter(|x| !x.is_nan()).collect();
@@ -224,7 +224,7 @@ pub(super) fn actual(op: K, f: &OperationPreviewFields, scalar: bool) -> Option<
             }
         };
     }
-    let idx = |x: u64| x as f64;
+    let idx = |x: Option<u64>| x.map_or(f64::NAN, |i| i as f64);
     match op {
         K::Sum => pick!(sum, reduced_sum),
         K::Mean => pick!(mean, reduced_mean),

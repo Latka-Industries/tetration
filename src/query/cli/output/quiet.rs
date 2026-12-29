@@ -6,8 +6,8 @@ use crate::query::types::{
 };
 
 use super::format_num::{
-    QUIET_VEC_INLINE_MAX, fmt_f64, fmt_f64_list, fmt_i64_list, fmt_nullable_list, fmt_u64_list,
-    missing_field,
+    QUIET_VEC_INLINE_MAX, fmt_f64, fmt_f64_list, fmt_i64_list, fmt_nullable, fmt_nullable_list,
+    fmt_u64_list, missing_field,
 };
 
 pub(super) fn format_quiet_line(response: &QueryResponse) -> Result<String, String> {
@@ -436,9 +436,12 @@ fn quiet_reduced_bool(
         .ok_or_else(|| missing_field(field))
 }
 
-fn quiet_reduced_u64(field: &'static str, values: Option<&Vec<u64>>) -> Result<String, String> {
+fn quiet_reduced_u64(
+    field: &'static str,
+    values: Option<&Vec<Option<u64>>>,
+) -> Result<String, String> {
     values
-        .map(|v| fmt_u64_list(v, QUIET_VEC_INLINE_MAX))
+        .map(|v| fmt_nullable_list(v, QUIET_VEC_INLINE_MAX))
         .ok_or_else(|| missing_field(field))
 }
 
@@ -696,13 +699,13 @@ fn scalar_operation_display_special(
             "argmin_index",
             "operation_argmin_index",
             ex.operation_argmin_index,
-            |v| v.to_string(),
+            fmt_nullable,
         ),
         Operation::ArgMax { .. } => quiet_scalar_field(
             "argmax_index",
             "operation_argmax_index",
             ex.operation_argmax_index,
-            |v| v.to_string(),
+            fmt_nullable,
         ),
         Operation::Quantile { q, .. } => ex
             .operation_quantile

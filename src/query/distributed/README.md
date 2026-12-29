@@ -27,7 +27,8 @@ Sharded folds are scalar only; per-axis, `group_by`, and `window` reductions are
 label groups. `execute_sharded_tier_c_local` takes no document, so its `op` must carry
 the reduction axes.
 Workers rebuild `filter` / `label_filter` from the job document. NaN and infinity travel
-as the JSON strings `"NaN"`, `"inf"`, and `"-inf"`.
+as the JSON strings `"NaN"`, `"inf"`, and `"-inf"`. Partials keep the accumulator's `have`
+flag, so a filtered `arg_min` / `arg_max` with no cells finishes as `null` like local execution.
 
 ## Pin rule
 

@@ -446,7 +446,7 @@ pub struct WindowSpec {
     /// Short-bin side ([`WindowAlign::Start`] = short last) or rolling overhang side under pad.
     pub align: WindowAlign,
     /// Minimum real (non-pad) cells required; fewer → NaN for that window, or `None`
-    /// for `all_finite`, `any_nan`, and `any_inf` (default 1).
+    /// for `all_finite`, `any_nan`, `any_inf`, `arg_min`, and `arg_max` (default 1).
     pub min_count: u64,
 }
 

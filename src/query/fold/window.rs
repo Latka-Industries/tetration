@@ -366,6 +366,7 @@ fn window_value_fields(
     fields
 }
 
+/// Clearing the accumulator makes a short window finish as `None`.
 fn apply_min_count_arg(
     cells: &mut [reduction::ArgIndexAccum],
     real_counts: &[u64],
