@@ -11,8 +11,8 @@ use std::path::Path;
 use rayon::prelude::*;
 
 use crate::query::decode::chunk_decode::{visit_planned_chunk, visit_planned_chunk_f64};
+use crate::query::decode::scatter_sink::DisjointBuffer;
 use crate::query::dispatch::accumulate_chunk_read_bytes;
-use crate::query::fold::parallel::disjoint_buffer_mut;
 use crate::query::fold::partial_geometry;
 use crate::query::materialize::shared::{
     scatter_fill_chunks, spill_byte_len_from_elem_count, spill_read_plan_pod_le_impl,
@@ -89,12 +89,13 @@ fn transform_f64(
 ///
 /// Parallel path gives each chunk a local [`TransformWarnings`] bag and a disjoint
 /// view of `out` (planned chunks never share logical indices). Bags merge after join.
-fn transform_scatter_fill<T, V>(
+fn transform_scatter_fill<T, V, A>(
     mmap: &[u8],
     plan: &ReadPlan,
     out: &mut [T],
     warnings: &mut TransformWarnings,
     visit_chunk: V,
+    apply: A,
 ) -> Result<u64, TetError>
 where
     T: Copy + Send,
@@ -102,26 +103,32 @@ where
             &[u8],
             &ReadPlan,
             &PlannedChunkIo,
-            &mut [T],
-            &mut TransformWarnings,
+            &mut dyn FnMut(usize, T) -> Result<(), TetError>,
         ) -> Result<u64, TetError>
         + Sync,
+    A: Fn(usize, T, &mut TransformWarnings) -> Result<T, TetError> + Sync,
 {
     if plan.chunks.len() <= 1 {
         return scatter_fill_chunks(mmap, plan, out, |mmap, plan, c, out| {
-            visit_chunk(mmap, plan, c, out, warnings)
+            visit_chunk(mmap, plan, c, &mut |li, v| {
+                out[li] = apply(li, v, warnings)?;
+                Ok(())
+            })
         });
     }
     validate_read_plan_geometry(plan, out.len())?;
-    let out_addr = out.as_mut_ptr() as usize;
-    let out_len = out.len();
+    // SAFETY: each chunk of `plan` is visited once, and `visit_chunk` forwards only the
+    // indices its chunk visitor yields.
+    let out = unsafe { DisjointBuffer::new(plan, out)? };
     let parts: Vec<(u64, TransformWarnings)> = plan
         .chunks
         .par_iter()
         .map(|c| {
             let mut local = TransformWarnings::default();
-            let slice = disjoint_buffer_mut::<T>(out_addr, out_len);
-            let bytes = visit_chunk(mmap, plan, c, slice, &mut local)?;
+            let bytes = visit_chunk(mmap, plan, c, &mut |li, v| {
+                out.set(li, apply(li, v, &mut local)?);
+                Ok(())
+            })?;
             Ok((bytes, local))
         })
         .collect::<Result<Vec<_>, TetError>>()?;
@@ -141,16 +148,19 @@ fn transform_scatter_fill_f32(
     warnings: &mut TransformWarnings,
 ) -> Result<u64, TetError> {
     let shape = plan.logical_selection_shape.clone();
-    transform_scatter_fill(mmap, plan, out, warnings, |mmap, plan, c, out, warnings| {
-        visit_planned_chunk(mmap, plan, c, |li, v| {
+    transform_scatter_fill(
+        mmap,
+        plan,
+        out,
+        warnings,
+        |mmap, plan, c, visit| visit_planned_chunk(mmap, plan, c, visit),
+        |li, v, warnings| {
             if !fold_keeps_element(plan, li, f64::from(v)) {
-                out[li] = f32::NAN;
-                return Ok(());
+                return Ok(f32::NAN);
             }
-            out[li] = transform_f64(f64::from(v), li, &shape, stats, warnings)? as f32;
-            Ok(())
-        })
-    })
+            Ok(transform_f64(f64::from(v), li, &shape, stats, warnings)? as f32)
+        },
+    )
 }
 
 fn transform_scatter_fill_f64(
@@ -161,16 +171,19 @@ fn transform_scatter_fill_f64(
     warnings: &mut TransformWarnings,
 ) -> Result<u64, TetError> {
     let shape = plan.logical_selection_shape.clone();
-    transform_scatter_fill(mmap, plan, out, warnings, |mmap, plan, c, out, warnings| {
-        visit_planned_chunk_f64(mmap, plan, c, |li, v| {
+    transform_scatter_fill(
+        mmap,
+        plan,
+        out,
+        warnings,
+        |mmap, plan, c, visit| visit_planned_chunk_f64(mmap, plan, c, visit),
+        |li, v, warnings| {
             if !fold_keeps_element(plan, li, v) {
-                out[li] = f64::NAN;
-                return Ok(());
+                return Ok(f64::NAN);
             }
-            out[li] = transform_f64(v, li, &shape, stats, warnings)?;
-            Ok(())
-        })
-    })
+            transform_f64(v, li, &shape, stats, warnings)
+        },
+    )
 }
 
 /// Materialize the transformed logical selection into a dense `f32` vector.

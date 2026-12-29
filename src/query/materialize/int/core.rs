@@ -4,10 +4,13 @@ use std::path::Path;
 
 use memmap2::MmapMut;
 
-use crate::query::decode::chunk_decode::{IntScatter, integer_filter_mask_for_plan};
+use crate::query::decode::chunk_decode::{
+    IntScatter, integer_filter_mask_for_plan, scatter_int_chunk_dense,
+};
 use crate::query::types::{ReadPlan, TetError};
 
-use super::super::validate::validate_full_read_plan_buffer;
+use super::super::shared::scatter_fill_chunks;
+use super::super::validate::{validate_full_read_plan_buffer, validate_plan_coverage};
 
 fn check_materialized_complete_option<T>(out: &[Option<T>]) -> Result<(), TetError> {
     if out.iter().any(Option::is_none) {
@@ -57,16 +60,32 @@ where
     Ok((vec, truncated, total_bytes_read_from_disk))
 }
 
-pub(crate) fn spill_read_plan_int_le_impl<T, F>(
+/// Decode straight into `out`. Coverage comes from tile geometry, so no per-cell
+/// bookkeeping is kept on the heap.
+fn fill_dense<T: IntScatter + crate::query::decode::chunk_decode::ChunkElem>(
+    mmap: &[u8],
+    plan: &ReadPlan,
+    slot0: Option<T>,
+    out: &mut [T],
+) -> Result<u64, TetError> {
+    if let Some(fill) = slot0 {
+        out.fill(fill);
+    }
+    let total = scatter_fill_chunks(mmap, plan, out, scatter_int_chunk_dense::<T>)?;
+    if slot0.is_none() {
+        validate_plan_coverage(plan)?;
+    }
+    Ok(total)
+}
+
+pub(crate) fn spill_read_plan_int_le_impl<T>(
     mmap: &[u8],
     plan: &ReadPlan,
     path: &Path,
     byte_len: u64,
-    scatter: F,
 ) -> Result<u64, TetError>
 where
-    T: bytemuck::Pod + IntScatter + Default,
-    F: Fn(&[u8], &ReadPlan, &mut [Option<T>]) -> Result<u64, TetError>,
+    T: bytemuck::Pod + IntScatter + crate::query::decode::chunk_decode::ChunkElem,
 {
     use std::io::Write;
 
@@ -85,9 +104,7 @@ where
     };
     let out: &mut [T] = bytemuck::cast_slice_mut(out_mmap.as_mut());
     validate_full_read_plan_buffer(plan, out.len())?;
-    let mut slot = vec![slot0; out.len()];
-    let total = scatter(mmap, plan, &mut slot)?;
-    out.copy_from_slice(bytemuck::cast_slice(&finalize_option(slot)?));
+    let total = fill_dense(mmap, plan, slot0, out)?;
     out_mmap
         .flush()
         .map_err(|e| TetError::Validation(format!("spill mmap flush failed: {e}")))?;

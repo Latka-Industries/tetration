@@ -322,6 +322,8 @@ When logical selection exceeds the budget and neither **`operation`** nor spill 
 
 Capped preview allocates only `min(cap, logical)` elements in the dtype-appropriate preview field (not the full logical tensor). Full materialize (`max_elements: None`) still requires a buffer sized to the logical selection.
 
+**Spilled statistics** read the stored values straight from the temp file's mapping for every dtype, with no full `f64` copy in RAM. Scalar `median` and `quantile` reorder values inside that mapping. `histogram`, `covariance`, and `correlation` only read it. Per-axis ops gather the values for one output cell at a time; when that exceeds 8 MiB they use a second temp file beside the first. Filtered integer statistics over budget store their kept cells as `f64` in a temp file. Only the result, and for label `group_by` an index along each grouped axis, stays in RAM. `spill` export likewise writes every dtype, integers included, directly into the output mapping.
+
 ### Spill path allowlist
 
 Spill targets come from query JSON (`"spill": "…"`). **Relative paths** resolve against the **`.tet` file’s directory** (not shell cwd). A bare filename such as `-t data.tet` is treated like `./data.tet`, so that directory is the current one.
@@ -389,6 +391,8 @@ flowchart TD
 ### Streaming fold performance
 
 **Behavior:** tier-A/B ops route through [`scalar_fold`](../src/query/dispatch.rs) when `memory_strategy` is **`streaming_fold`**. When [`use_parallel_fold`](../src/query/fold/parallel/mod.rs) is true, fold uses Rayon over disjoint chunks (partial [`ValueAccum`](../src/query/fold/reduction/value_accum.rs) + `merge_from`). When **`fold_linear_scan`** is true, fold uses [`fold_read_plan_scalar_linear`](../src/query/fold/linear_scan.rs) instead — single-threaded byte stream, no per-chunk mmap fan-out.
+
+Parallel per-axis folds process chunks in small batches sized to the worker count. Each chunk keeps accumulators only for the output cells it touches, and batches merge into a single output array in plan order. Under label `group_by` a chunk keeps a full accumulator array, and fewer chunks run at once so this extra state stays near 64 MiB.
 
 So a full-file scalar op still **reads every payload byte once** and **touches every element** for the accumulator. Wall time is dominated by **page-cache / disk bandwidth** and CPU over the selection when out-of-core, or **memory bandwidth + cores** when in-core.
 
@@ -916,7 +920,7 @@ Implemented in [`document.rs`](../src/query/document.rs) and planning:
 
 ## Intentional gaps (v1)
 
-- Direct callers can still use **`materialize_read_plan_f32_le`** / **`_f64_le`** (always sequential) or **`_parallel`** twins; execution picks parallel decode/fold per `FoldIoPolicy` (see [Adaptive fold I/O](#adaptive-fold-io)).
+- Direct callers can still use **`materialize_read_plan_f32_le`** / **`_f64_le`** (always sequential) or **`_parallel`** twins; execution picks parallel decode/fold per `FoldIoPolicy` (see [Adaptive fold I/O](#adaptive-fold-io)). The `_parallel` functions return an error, before writing anything, when a hand-built plan repeats a `chunk_index` or has a logical shape too small for its selection.
 - Cell-value **`filter`** skips impossible chunks via zone maps (`zone_filter_skipped_chunks`). An exact `eq` whose literal encodes as one raw value can then drop more of those chunks via optional value postings (`index_filter_skipped_chunks`) when the generation manifest says the index is present and the blob hashes. Ranges, `ne`, null tests, inexact literals, and a missing or unknown index stay on zone maps. The same predicate then applies to cells inside kept chunks. Folds accumulate only matches. Materialize and transform stay **dense** (same shape): non-matches are NaN for floats, or the dataset fill for integers. Integer materialize under `filter` without `_FillValue` / `missing_value` / `fill_value` is refused. **`group_by`** array form (0.4.2) partitions by dimension name; **`group_by` labels form** (0.6.2) collapses repeated coordinate labels. Both stream tier-A/B folds. **`operation.axes`** accepts decimal indices or **dimension names** (`dim_names`), not coordinate values — see [Dimension names vs coordinate labels](#dimension-names-vs-coordinate-labels).
 - Spill path must lie under default roots (canonical **`.tet` parent** and descendants + platform `…/tetration` cache dirs) or `--spill-allow`; relative **`"spill"`** paths resolve against the **`.tet` directory** (not shell cwd), or the directory holding a `.tet.d` package. The source file, package contents, and symlink targets are refused ([details](#spill-path-allowlist)).
 - Integer and narrow float dtypes (`u8`–`u64`, `f16`) are supported in writers, convert, and query execution (tier-A/B aggregates promote to `f64` for fold paths).

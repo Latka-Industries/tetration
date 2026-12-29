@@ -9,12 +9,7 @@ use rayon::prelude::*;
 use super::merge::{
     PartialChunkArg, PartialChunkValue, merge_partial_arg_cells, merge_partial_value_cells,
 };
-use super::preview::{
-    write_disjoint_preview_f16, write_disjoint_preview_f32, write_disjoint_preview_f64,
-    write_disjoint_preview_i16, write_disjoint_preview_i32, write_disjoint_preview_i64,
-    write_disjoint_preview_u8, write_disjoint_preview_u16, write_disjoint_preview_u32,
-    write_disjoint_preview_u64,
-};
+use super::preview::{ParallelPreview, allocate_preview};
 use super::workers::with_fold_workers;
 use crate::query::decode::{chunk_decode, indexing};
 use crate::query::fold::window_geometry::{self, WindowAxisLayout};
@@ -104,33 +99,6 @@ impl WindowVisit {
             Self::Int(v) => v.visit_chunk_as_f64(mmap, plan, c, visit),
         }
     }
-
-    fn write_preview(self, preview_addr: usize, preview_len: usize, li: usize, v: f64) {
-        match self {
-            Self::F32 => write_disjoint_preview_f32(preview_addr, preview_len, li, v as f32),
-            Self::F64 => write_disjoint_preview_f64(preview_addr, preview_len, li, v),
-            Self::F16 => write_disjoint_preview_f16(preview_addr, preview_len, li, v),
-            Self::Int(IntVisit::I32) => {
-                write_disjoint_preview_i32(preview_addr, preview_len, li, v);
-            }
-            Self::Int(IntVisit::I64) => {
-                write_disjoint_preview_i64(preview_addr, preview_len, li, v);
-            }
-            Self::Int(IntVisit::U8) => write_disjoint_preview_u8(preview_addr, preview_len, li, v),
-            Self::Int(IntVisit::U16) => {
-                write_disjoint_preview_u16(preview_addr, preview_len, li, v);
-            }
-            Self::Int(IntVisit::I16) => {
-                write_disjoint_preview_i16(preview_addr, preview_len, li, v);
-            }
-            Self::Int(IntVisit::U32) => {
-                write_disjoint_preview_u32(preview_addr, preview_len, li, v);
-            }
-            Self::Int(IntVisit::U64) => {
-                write_disjoint_preview_u64(preview_addr, preview_len, li, v);
-            }
-        }
-    }
 }
 
 struct WindowParallelCtx<'a> {
@@ -140,8 +108,7 @@ struct WindowParallelCtx<'a> {
     kind: reduction::ReductionKind,
     layout: &'a WindowAxisLayout,
     shape: &'a [u64],
-    preview_addr: usize,
-    preview_len: usize,
+    preview: ParallelPreview<'a>,
     rank1_full: bool,
 }
 
@@ -238,8 +205,7 @@ fn parallel_window_value(
                 let mut saw_any = false;
                 let bytes = ctx.visit.visit_chunk(ctx.mmap, ctx.plan, c, |li, v| {
                     saw_any = true;
-                    ctx.visit
-                        .write_preview(ctx.preview_addr, ctx.preview_len, li, v);
+                    ctx.preview.write(li, v);
                     if !fold_keeps_element(ctx.plan, li, v) {
                         return Ok(());
                     }
@@ -289,8 +255,7 @@ fn parallel_window_arg(
                 let mut saw_any = false;
                 let bytes = ctx.visit.visit_chunk(ctx.mmap, ctx.plan, c, |li, v| {
                     saw_any = true;
-                    ctx.visit
-                        .write_preview(ctx.preview_addr, ctx.preview_len, li, v);
+                    ctx.preview.write(li, v);
                     if !fold_keeps_element(ctx.plan, li, v) {
                         return Ok(());
                     }
@@ -325,36 +290,6 @@ fn parallel_window_arg(
     Ok((merged, real_counts, total_bytes, saw_any))
 }
 
-fn allocate_preview(dtype: ElementDtype, cap: usize) -> shared::FoldPreviewBuffer {
-    match dtype {
-        ElementDtype::F32 => shared::FoldPreviewBuffer::F32(vec![f32::NAN; cap]),
-        ElementDtype::F64 => shared::FoldPreviewBuffer::F64(vec![f64::NAN; cap]),
-        ElementDtype::F16 => shared::FoldPreviewBuffer::F16(vec![half::f16::NAN; cap]),
-        ElementDtype::I32 => shared::FoldPreviewBuffer::I32(vec![0; cap]),
-        ElementDtype::I64 => shared::FoldPreviewBuffer::I64(vec![0; cap]),
-        ElementDtype::U8 => shared::FoldPreviewBuffer::U8(vec![0; cap]),
-        ElementDtype::U16 => shared::FoldPreviewBuffer::U16(vec![0; cap]),
-        ElementDtype::I16 => shared::FoldPreviewBuffer::I16(vec![0; cap]),
-        ElementDtype::U32 => shared::FoldPreviewBuffer::U32(vec![0; cap]),
-        ElementDtype::U64 => shared::FoldPreviewBuffer::U64(vec![0; cap]),
-    }
-}
-
-fn preview_raw_parts(preview: &mut shared::FoldPreviewBuffer) -> (usize, usize) {
-    match preview {
-        shared::FoldPreviewBuffer::F32(v) => (v.as_mut_ptr() as usize, v.len()),
-        shared::FoldPreviewBuffer::F64(v) => (v.as_mut_ptr() as usize, v.len()),
-        shared::FoldPreviewBuffer::F16(v) => (v.as_mut_ptr() as usize, v.len()),
-        shared::FoldPreviewBuffer::I32(v) => (v.as_mut_ptr() as usize, v.len()),
-        shared::FoldPreviewBuffer::I64(v) => (v.as_mut_ptr() as usize, v.len()),
-        shared::FoldPreviewBuffer::U8(v) => (v.as_mut_ptr() as usize, v.len()),
-        shared::FoldPreviewBuffer::U16(v) => (v.as_mut_ptr() as usize, v.len()),
-        shared::FoldPreviewBuffer::I16(v) => (v.as_mut_ptr() as usize, v.len()),
-        shared::FoldPreviewBuffer::U32(v) => (v.as_mut_ptr() as usize, v.len()),
-        shared::FoldPreviewBuffer::U64(v) => (v.as_mut_ptr() as usize, v.len()),
-    }
-}
-
 /// Rayon windowed scan over planned chunks.
 ///
 /// Returns merged accumulators + `real_counts`; the sequential window fold still
@@ -379,7 +314,9 @@ pub(crate) fn scan_window_cells_parallel(
     let rank1_full = shape.len() == 1 && layout.window_axis == 0 && layout.reduce_set.len() == 1;
 
     let mut preview = allocate_preview(dtype, preview_cap);
-    let (preview_addr, preview_len) = preview_raw_parts(&mut preview);
+    // SAFETY: each chunk of `plan` is visited once, and workers write only the
+    // indices its chunk visitor yields.
+    let shared_preview = unsafe { ParallelPreview::new(plan, &mut preview)? };
     let ctx = WindowParallelCtx {
         mmap,
         plan,
@@ -387,8 +324,7 @@ pub(crate) fn scan_window_cells_parallel(
         kind,
         layout,
         shape,
-        preview_addr,
-        preview_len,
+        preview: shared_preview,
         rank1_full,
     };
 

@@ -23,6 +23,8 @@ Glue between planning, materialization, folding, transforms, and spill export. P
 | `transform_ram` / `transform_spill` / `transform_sidecar` | `transform` with `write` routing |
 | `capped_in_memory`                                        | Preview-only execute             |
 
+`temp_spill_materialize` covers every tier-C op over budget, including filtered integer queries, and computes from the spill mapping.
+
 See [`docs/query_engine.md`](../../../docs/query_engine.md#memory-budget-and-execution-strategies).
 
 ## Key exports

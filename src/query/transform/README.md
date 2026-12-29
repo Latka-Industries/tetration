@@ -37,6 +37,8 @@ Pass 1: fold/stats over logical selection
 Pass 2: decode chunks → apply f(element, stats) → preview, spill path, or sidecar .tet
 ```
 
+Pass 2 runs multi-chunk plans in parallel and rejects plans whose chunks overlap.
+
 Division by zero or invalid `sqrt` shift yields **NaN** and records a warning in the execution preview.
 
 ## Related

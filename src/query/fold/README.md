@@ -30,10 +30,12 @@ Chunk-local and merged **scalar reductions** (mean, sum, min, max, variance, nan
 | File         | Role                                      |
 | ------------ | ----------------------------------------- |
 | `workers.rs` | Thread pool chunk assignment              |
-| `partial.rs` | Per-chunk partial state                   |
+| `partial.rs` | Bounded per-chunk state for per-axis folds |
 | `merge.rs`   | Combine partials (associative reductions) |
 | `scalar.rs`  | Parallel scalar fold driver               |
-| `preview.rs` | Preview sample collection during fold     |
+| `preview.rs` | Shared preview buffer for chunk workers   |
+
+`parallel/partial.rs` folds chunks in batches of a few chunks per worker. Each chunk stores accumulators only for the output cells it reaches, and batches merge into one output array in plan order. Label `group_by` chunks store a full array, so batches shrink to keep that state near 64 MiB.
 
 ## Execution tiers (informal)
 
