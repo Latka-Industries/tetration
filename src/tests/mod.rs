@@ -52,6 +52,7 @@ mod fold;
 mod fs_device;
 mod gc;
 mod generated_query;
+mod generated_roundtrip;
 mod generated_support;
 mod job;
 mod layout_roundtrip;

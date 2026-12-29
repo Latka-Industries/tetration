@@ -331,6 +331,8 @@ Use when validating **source → `.tet` → Zarr/HDF5/NetCDF → `.tet`** or com
 5. **Metadata** — `tet info --metadata` vs source attrs; spill if large
 6. **Codecs** — export preserves raw/zstd; re-import Zarr only supports same codec subset
 
+[`src/tests/generated_roundtrip.rs`](../src/tests/generated_roundtrip.rs) runs generated Parquet, HDF5, and Zarr inputs with fixed seeds through these checks.
+
 ---
 
 ## Related docs
