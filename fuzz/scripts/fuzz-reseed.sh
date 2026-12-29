@@ -70,8 +70,7 @@ python3 "$enc" fuzz/corpus/verify_tet_package/reject_packed.pkgfuzz \
 # --- query wire seeds (THI-604 / THI-613 label range; post-0.6 shapes via conformance) ---
 # Covered shapes: fixtures (mean/sum/var/slice/quantile) + conformance accept/reject
 # (window rolling/bins/pad/align/step, group_by labels, align, filter, write) +
-# label-range / label_filter stubs below. No separate pipeline/transform seed set —
-# those keys are exercised by mutations from the existing JSON tree.
+# label-range / label_filter / named-axis / pipeline stubs below.
 cp fixtures/queries/*.json fuzz/corpus/parse_query_json/ 2>/dev/null || true
 cp conformance/reject/queries/*.json fuzz/corpus/parse_query_json/ 2>/dev/null || true
 cp conformance/accept/queries/*.json fuzz/corpus/parse_query_json/ 2>/dev/null || true
@@ -217,6 +216,37 @@ cat > fuzz/corpus/parse_query_json/sum_label_filter.json <<'EOF'
 EOF
 cat > fuzz/corpus/parse_query_json/sum_label_filter_and_gt.json <<'EOF'
 {"dataset":"temperature","label_filter":{"axis":0,"eq":"bos"},"filter":{"gt":0},"sum":[]}
+EOF
+# Round-trip query seeds for parse_query_json (THI-918): named axes and pipeline write steps.
+cat > fuzz/corpus/parse_query_json/sum_named_axis.json <<'EOF'
+{"dataset":"a","sum":"time"}
+EOF
+cat > fuzz/corpus/parse_query_json/mean_named_axes.json <<'EOF'
+{"dataset":"a","mean":["time","lat"]}
+EOF
+cat > fuzz/corpus/parse_query_json/sum_mixed_axes.json <<'EOF'
+{"dataset":"a","sum":["time",1]}
+EOF
+cat > fuzz/corpus/parse_query_json/quantile_named_axes.json <<'EOF'
+{"dataset":"a","quantile":{"q":0.5,"axes":["time","lat"]}}
+EOF
+cat > fuzz/corpus/parse_query_json/histogram_range_named_axis.json <<'EOF'
+{"dataset":"a","histogram":{"bins":8,"min":-1.5,"max":10,"axis":"time"}}
+EOF
+cat > fuzz/corpus/parse_query_json/null_count_fill.json <<'EOF'
+{"dataset":"a","null_count":{"fill":-999,"axis":0}}
+EOF
+cat > fuzz/corpus/parse_query_json/pipeline_write_switch.json <<'EOF'
+{"dataset":"temperature","pipeline":[{"transform":{"method":"zscore"}},{"write":"switch"}]}
+EOF
+cat > fuzz/corpus/parse_query_json/pipeline_write_sidecar.json <<'EOF'
+{"dataset":"a","pipeline":[{"select":[{"start":0,"stop":2}]},{"filter":{"ge":0}},{"transform":{"method":"minmax","axis":"time"}},{"write":{"target":"sidecar","path":"out.tet","timestamp":false}}]}
+EOF
+cat > fuzz/corpus/parse_query_json/pipeline_write_only.json <<'EOF'
+{"dataset":"a","pipeline":[{"write":"switch"}]}
+EOF
+cat > fuzz/corpus/parse_query_json/pipeline_spill.json <<'EOF'
+{"dataset":"a","pipeline":[{"select":[{}]},{"spill":"out.bin"}],"execution":{"memory_budget_percent":40,"fold_parallel":true,"device":"cpu"}}
 EOF
 
 # Seal-time value-postings seeds (dtype_sel, n_elems, chunk_elems, payload).

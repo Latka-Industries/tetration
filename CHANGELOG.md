@@ -8,6 +8,7 @@
 - Multi-GPU sharding tests: `mise cuda-modal-multi` runs `cuda:multi` on two Modal T4s and checks each GPU's share of the work, and CI runs the same cases on fake devices.
 - Bench smoke timing history on GitHub Pages via `github-action-benchmark`; `bench-large` now also writes `chart.json` next to `report.json` (THI-896).
 - Manual CI bench smoke workflow (`.github/workflows/bench-smoke.yml`, `workflow_dispatch` only): Ubuntu small-tier CPU `bench-large` via `.github/scripts/bench-smoke.sh`, with downloadable `report.md` / `report.json` (THI-895). Large/extra benches stay local.
+- The `parse_query_json` fuzz target now checks that every accepted query survives serialization, with new seeds for named axes and pipeline `write` steps. The test suite runs the same check over fixtures and fuzz seeds (THI-918).
 
 ### Changed
 
@@ -51,6 +52,8 @@
 - Multiprocess distributed folds no longer fail when a worker's partial result holds NaN or infinity.
 - Reductions accept input byte slices at any alignment.
 - `median` and `quantile` skip NaN, which previously made their results unpredictable, and `quantile` interpolates correctly between infinite or very large values.
+- Queries with named axes or a standalone pipeline `write` step can now be serialized and saved to CLI history. History skips unreadable lines when listing and saving (THI-912).
+- Queries now reject unknown or mistyped operation options, such as a misspelled `axes` or a string `histogram.min`, and reject `spill` combined with a reduction. These were silently ignored before (THI-907).
 - `histogram` no longer counts NaN or values outside `min`/`max`, and no longer puts every value in the first bin when the range is smaller than about 2e-16.
 - `median`, `quantile`, and `histogram` use only the cells a filter keeps, including on integer datasets without a fill value.
 - `median`, `quantile`, `histogram`, `covariance`, and `correlation` now work on `f16`, `u32`, and `u64`.

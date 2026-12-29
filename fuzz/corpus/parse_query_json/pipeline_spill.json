@@ -1,0 +1,1 @@
+{"dataset":"a","pipeline":[{"select":[{}]},{"spill":"out.bin"}],"execution":{"memory_budget_percent":40,"fold_parallel":true,"device":"cpu"}}

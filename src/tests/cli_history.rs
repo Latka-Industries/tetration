@@ -37,6 +37,64 @@ where
     out
 }
 
+/// Like [`with_history_file`], with recording enabled even under `TET_NO_QUERY_HISTORY`.
+fn with_recording_history_file(f: impl FnOnce(&std::path::Path)) {
+    with_history_file(|| {
+        let path = std::path::PathBuf::from(env::var_os("TET_QUERY_HISTORY_FILE").unwrap());
+        unsafe {
+            env::remove_var("TET_NO_QUERY_HISTORY");
+        }
+        f(&path);
+    });
+}
+
+#[test]
+fn cli_query_history_saves_named_axes_and_pipeline_write() {
+    with_recording_history_file(|_| {
+        let queries = [
+            r#"{"dataset":"a","sum":"col"}"#,
+            r#"{"dataset":"temperature","pipeline":[{"transform":{"method":"zscore"}},{"write":"switch"}]}"#,
+        ];
+        for json in queries {
+            let doc = parse_query_json(json).unwrap();
+            validate_query(&doc).unwrap();
+            append_cli_query_history(&doc, Some("a.tet"), true).unwrap();
+        }
+        let listed = list_cli_query_history(10, true, None).unwrap();
+        assert_eq!(listed.len(), 2);
+        for (entry, json) in listed.iter().rev().zip(queries) {
+            let doc = parse_query_json(json).unwrap();
+            assert_eq!(format!("{:?}", entry.query), format!("{doc:?}"));
+        }
+    });
+}
+
+#[test]
+fn cli_query_history_skips_unreadable_lines() {
+    with_recording_history_file(|path| {
+        let doc = parse_query_json(&sample_query_json()).unwrap();
+        append_cli_query_history(&doc, Some("old.tet"), true).unwrap();
+        let good = std::fs::read(path).unwrap();
+        let mut raw = good.clone();
+        raw.extend_from_slice(
+            b"{\"at\":1,\"tet\":null,\"execute\":false,\"query\":{\"dataset\":\"a\",\"pipeline\":[{}]}}\n",
+        );
+        raw.extend_from_slice(b"not json \xff\n");
+        raw.extend_from_slice(&good);
+        raw.extend_from_slice(b"{\"at\":2,");
+        std::fs::write(path, raw).unwrap();
+
+        assert_eq!(list_cli_query_history(10, true, None).unwrap().len(), 2);
+        assert!(get_cli_query_history_entry(2, None).is_ok());
+
+        append_cli_query_history(&doc, Some("new.tet"), false).unwrap();
+        let listed = list_cli_query_history(10, true, None).unwrap();
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0].tet.as_deref(), Some("new.tet"));
+        assert_eq!(std::fs::read_to_string(path).unwrap().lines().count(), 3);
+    });
+}
+
 fn sample_query_json() -> String {
     super::fixture::query_files::read("slice_full_temperature", "json")
 }

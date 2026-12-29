@@ -29,6 +29,7 @@ Stored outside the `.tet` file:
 
 - Default path from `cli_query_history_path()`
 - Env: `TET_NO_QUERY_HISTORY`, `TET_QUERY_HISTORY_FILE`, `TET_QUERY_HISTORY_MAX`
+- Unreadable lines are skipped when listing and dropped on the next save
 
 ## Related
 

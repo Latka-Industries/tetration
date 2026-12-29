@@ -21,7 +21,7 @@ Flat keys at the top level (no nested `"operation"` objects):
 { "dataset": "temperature", "mean": [], "selection": { … } }
 ```
 
-Operations are mutually exclusive per document (one reduction or transform family).
+Operations are mutually exclusive per document (one reduction or transform family). Operation objects reject unknown options and mistyped values, and `spill` cannot be combined with an operation. A parsed document serializes to JSON that parses back to the same document.
 
 ## `ReadPlan`
 

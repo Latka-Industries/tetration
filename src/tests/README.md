@@ -10,6 +10,7 @@
 | `catalog.rs`, `session.rs`, `metadata.rs`                  | Writers, readers, footer metadata       |
 | `merge_metadata.rs`                                        | Metadata kept across multi-part merge   |
 | `query.rs`, `fold.rs`, `reduction.rs`, `covariance.rs`     | Query execution and aggregates          |
+| `query_wire.rs`                                            | Query wire round trips and validation   |
 | `reduction_matrix*.rs`                                     | Every reduction × dtype × fold path     |
 | `output_paths.rs`, `bare_tet_path.rs`                      | Output path safety and bare filenames   |
 | `resolve_axes.rs`, `resolve_selection.rs`                  | Selection resolution                    |

@@ -242,6 +242,11 @@ pub fn validate_query(doc: &QueryDocument) -> Result<(), TetError> {
             return Err(TetError::Validation(
                 "`write` is only valid with `transform`".into(),
             ));
+        } else if doc.requests_export_spill() {
+            return Err(TetError::Validation(format!(
+                "`spill` exports the selected array and cannot be combined with the `{}` reduction",
+                op.wire_key()
+            )));
         }
     } else if doc.write_hints().is_some() {
         return Err(TetError::Validation(

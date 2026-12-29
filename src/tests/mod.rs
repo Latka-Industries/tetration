@@ -59,6 +59,7 @@ mod package_verify;
 mod publish;
 mod query;
 mod query_fixtures;
+mod query_wire;
 mod reduction;
 mod reduction_matrix;
 mod reject_corpus;
