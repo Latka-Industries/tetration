@@ -191,18 +191,7 @@ fn fold_window_parallel(
                 cells[oi].push_kind(pad, ctx.kind);
                 Ok(())
             })?;
-            let reduced: Vec<f64> = cells
-                .iter()
-                .enumerate()
-                .map(|(oi, c)| {
-                    if scan.real_counts[oi] < ctx.layout.min_count {
-                        f64::NAN
-                    } else {
-                        c.finish_f64(ctx.kind)
-                    }
-                })
-                .collect();
-            partial_fields(ctx.kind, n, &ctx.layout.out_shape, &reduced, &cells)
+            window_value_fields(ctx, n, &cells, &scan.real_counts)
         }
     };
     Ok(shared::build_fold_plan_outcome_typed(
@@ -251,21 +240,10 @@ fn fold_window_sequential(
                 cells[oi].push_kind(pad, ctx.kind);
                 Ok(())
             })?;
-            let reduced: Vec<f64> = cells
-                .iter()
-                .enumerate()
-                .map(|(oi, c)| {
-                    if real_counts[oi] < ctx.layout.min_count {
-                        f64::NAN
-                    } else {
-                        c.finish_f64(ctx.kind)
-                    }
-                })
-                .collect();
             (
                 saw_any,
                 total_bytes,
-                partial_fields(ctx.kind, n, &ctx.layout.out_shape, &reduced, &cells),
+                window_value_fields(ctx, n, &cells, &real_counts),
             )
         }
     };
@@ -348,6 +326,44 @@ fn inject_pad_slots(
         }
     }
     Ok(())
+}
+
+/// Finish value and boolean windows. A window with fewer than `min_count` real cells
+/// becomes NaN, or `None` for boolean reductions.
+fn window_value_fields(
+    ctx: &FoldWindowCtx<'_>,
+    n: usize,
+    cells: &[reduction::ValueAccum],
+    real_counts: &[u64],
+) -> crate::query::types::OperationPreviewFields {
+    let short = |oi: usize| real_counts[oi] < ctx.layout.min_count;
+    let reduced: Vec<f64> = cells
+        .iter()
+        .enumerate()
+        .map(|(oi, c)| {
+            if short(oi) {
+                f64::NAN
+            } else {
+                c.finish_f64(ctx.kind)
+            }
+        })
+        .collect();
+    let mut fields = partial_fields(ctx.kind, n, &ctx.layout.out_shape, &reduced, cells);
+    for flags in [
+        &mut fields.reduced_all_finite,
+        &mut fields.reduced_any_nan,
+        &mut fields.reduced_any_inf,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for (oi, flag) in flags.iter_mut().enumerate() {
+            if short(oi) {
+                *flag = None;
+            }
+        }
+    }
+    fields
 }
 
 fn apply_min_count_arg(

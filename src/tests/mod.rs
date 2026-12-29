@@ -59,6 +59,7 @@ mod layout_roundtrip;
 mod linear_scan_source;
 mod merge_metadata;
 mod metadata;
+mod null_results;
 mod output_paths;
 mod package;
 mod package_verify;

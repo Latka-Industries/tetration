@@ -408,7 +408,7 @@ fn opt_vec_u64(map: &mut Map<String, Value>, key: &str, v: Option<&Vec<u64>>) {
     }
 }
 
-fn opt_vec_bool(map: &mut Map<String, Value>, key: &str, v: Option<&Vec<bool>>) {
+fn opt_vec_bool(map: &mut Map<String, Value>, key: &str, v: Option<&Vec<Option<bool>>>) {
     if let Some(v) = v {
         map.insert(key.into(), json!(v));
     }

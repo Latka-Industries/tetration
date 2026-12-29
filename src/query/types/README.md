@@ -30,3 +30,5 @@ Output of planning: logical selection shape, dtype, ordered chunk I/O descriptor
 ## `QueryResponse`
 
 Combines validation result, optional `read_plan`, catalog snapshot, and `execution` block (stats, preview samples, spill paths, warnings).
+
+`operation_reduced_all_finite`, `operation_reduced_any_nan`, and `operation_reduced_any_inf` hold `Vec<Option<bool>>`. `None` serializes as JSON `null` and marks a window below `min_count`.

@@ -96,7 +96,7 @@ Exit code **1** when verification fails (CI-friendly). Manual smoke fixtures: [`
 | `--device DEVICE`   | Tier-A/B device routing (`cpu`, `auto`, `metal`, `cuda`, `cuda:N`, `rocm`, `rocm:N`, `cuda:multi`, `rocm:multi`); overrides query `execution.device`; needs `-x` |
 | `--spill-allow DIR` | Extra spill roots (repeatable; needs `-x` and `-t`)                                                                                                              |
 
-Quiet and table output also cover `covariance` / `correlation` matrices and `align` checks. See [CLI query output](query_engine.md#cli-query-output).
+Quiet and table output also cover `covariance` / `correlation` matrices and `align` checks. Both print per-axis and windowed boolean reductions, using `null` for a window below `min_count`. See [CLI query output](query_engine.md#cli-query-output).
 
 **Transform `write` targets** (with `-x` and `-t`): `ram` / `switch` / `spill` / **`sidecar`**. Sidecar publishes a one-chunk `.tet` beside the source (default filename `{stem}.{method}.{timestamp}.tet`; set `"timestamp": false` for a stable name). Published path appears in `execution.spill_f32_path`, as `spill=…` in quiet output, and as `spill_path` in table output. Example:
 

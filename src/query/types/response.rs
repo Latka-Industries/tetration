@@ -122,9 +122,9 @@ pub(crate) struct OperationPreviewFields {
     pub reduced_product: Option<Vec<f64>>,
     pub reduced_norm_l1: Option<Vec<f64>>,
     pub reduced_norm_l2: Option<Vec<f64>>,
-    pub reduced_all_finite: Option<Vec<bool>>,
-    pub reduced_any_nan: Option<Vec<bool>>,
-    pub reduced_any_inf: Option<Vec<bool>>,
+    pub reduced_all_finite: Option<Vec<Option<bool>>>,
+    pub reduced_any_nan: Option<Vec<Option<bool>>>,
+    pub reduced_any_inf: Option<Vec<Option<bool>>>,
     pub reduced_nan_count: Option<Vec<f64>>,
     pub reduced_inf_count: Option<Vec<f64>>,
     pub reduced_null_count: Option<Vec<f64>>,
@@ -337,12 +337,16 @@ pub struct QueryExecutionPreview {
     pub operation_reduced_norm_l1: Option<Vec<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_reduced_norm_l2: Option<Vec<f64>>,
+    /// One result per output cell. `None` (JSON `null`) marks a window with fewer real
+    /// cells than `window.min_count`; other results are always `Some`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub operation_reduced_all_finite: Option<Vec<bool>>,
+    pub operation_reduced_all_finite: Option<Vec<Option<bool>>>,
+    /// One result per output cell; `None` as in [`Self::operation_reduced_all_finite`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub operation_reduced_any_nan: Option<Vec<bool>>,
+    pub operation_reduced_any_nan: Option<Vec<Option<bool>>>,
+    /// One result per output cell; `None` as in [`Self::operation_reduced_all_finite`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub operation_reduced_any_inf: Option<Vec<bool>>,
+    pub operation_reduced_any_inf: Option<Vec<Option<bool>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_reduced_nan_count: Option<Vec<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]

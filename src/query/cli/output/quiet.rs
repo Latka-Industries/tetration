@@ -6,7 +6,7 @@ use crate::query::types::{
 };
 
 use super::format_num::{
-    QUIET_VEC_INLINE_MAX, fmt_bool_list, fmt_f64, fmt_f64_list, fmt_i64_list, fmt_u64_list,
+    QUIET_VEC_INLINE_MAX, fmt_f64, fmt_f64_list, fmt_i64_list, fmt_nullable_list, fmt_u64_list,
     missing_field,
 };
 
@@ -427,9 +427,12 @@ fn quiet_reduced_f64(field: &'static str, values: Option<&Vec<f64>>) -> Result<S
         .ok_or_else(|| missing_field(field))
 }
 
-fn quiet_reduced_bool(field: &'static str, values: Option<&Vec<bool>>) -> Result<String, String> {
+fn quiet_reduced_bool(
+    field: &'static str,
+    values: Option<&Vec<Option<bool>>>,
+) -> Result<String, String> {
     values
-        .map(|v| fmt_bool_list(v, QUIET_VEC_INLINE_MAX))
+        .map(|v| fmt_nullable_list(v, QUIET_VEC_INLINE_MAX))
         .ok_or_else(|| missing_field(field))
 }
 

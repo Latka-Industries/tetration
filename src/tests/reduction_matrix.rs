@@ -195,12 +195,24 @@ pub(super) fn reference(op: K, cells: &[(usize, f64)]) -> f64 {
 
 pub(super) fn actual(op: K, f: &OperationPreviewFields, scalar: bool) -> Option<Vec<f64>> {
     let b = |x: bool| f64::from(u8::from(x));
+    // A null cell reads as NaN, the same marker numeric windows use.
+    let flags = |v: &Option<Vec<Option<bool>>>| {
+        v.as_ref()
+            .map(|v| v.iter().map(|x| x.map_or(f64::NAN, b)).collect())
+    };
     macro_rules! pick {
         ($s:ident, $r:ident) => {
             if scalar {
                 f.$s.map(|x| vec![x])
             } else {
                 f.$r.clone()
+            }
+        };
+        (flag $s:ident, $r:ident) => {
+            if scalar {
+                f.$s.map(|x| vec![b(x)])
+            } else {
+                flags(&f.$r)
             }
         };
         ($s:ident, $r:ident, $conv:expr) => {
@@ -232,9 +244,9 @@ pub(super) fn actual(op: K, f: &OperationPreviewFields, scalar: bool) -> Option<
         K::NormL2 => pick!(norm_l2, reduced_norm_l2),
         K::NanMean => pick!(nan_mean, reduced_nan_mean),
         K::NanStd => pick!(nan_std, reduced_nan_std),
-        K::AllFinite => pick!(all_finite, reduced_all_finite, b),
-        K::AnyNan => pick!(any_nan, reduced_any_nan, b),
-        K::AnyInf => pick!(any_inf, reduced_any_inf, b),
+        K::AllFinite => pick!(flag all_finite, reduced_all_finite),
+        K::AnyNan => pick!(flag any_nan, reduced_any_nan),
+        K::AnyInf => pick!(flag any_inf, reduced_any_inf),
         K::NanCount => pick!(nan_count, reduced_nan_count),
         K::InfCount => pick!(inf_count, reduced_inf_count),
         K::NullCount { .. } => pick!(null_count, reduced_null_count),

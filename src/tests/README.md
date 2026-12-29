@@ -12,6 +12,7 @@
 | `query.rs`, `fold.rs`, `reduction.rs`, `covariance.rs`     | Query execution and aggregates          |
 | `query_wire.rs`                                            | Query wire round trips and validation   |
 | `reduction_matrix*.rs`                                     | Every reduction × dtype × fold path     |
+| `null_results.rs`                                          | Null reduction results and their output |
 | `output_paths.rs`, `bare_tet_path.rs`                      | Output path safety and bare filenames   |
 | `resolve_axes.rs`, `resolve_selection.rs`                  | Selection resolution                    |
 | `convert.rs`, `convert_regression.rs`, `export.rs`         | Foreign format round trips              |
