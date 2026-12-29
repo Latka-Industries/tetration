@@ -321,7 +321,7 @@ Capped preview allocates only `min(cap, logical)` elements in the dtype-appropri
 
 ### Spill path allowlist
 
-Spill targets come from query JSON (`"spill": "…"`). **Relative paths** resolve against the **`.tet` file’s directory** (not shell cwd).
+Spill targets come from query JSON (`"spill": "…"`). **Relative paths** resolve against the **`.tet` file’s directory** (not shell cwd). A bare filename such as `-t data.tet` is treated like `./data.tet`, so that directory is the current one.
 
 Default allowed roots (via [`SpillPathAllowlist::default_for_tet`](../src/query/engine/spill_policy.rs), applied automatically with `--tet` + `--execute`):
 

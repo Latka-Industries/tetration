@@ -25,6 +25,7 @@ impl SpillPathAllowlist {
     /// Roots: canonical `.tet` parent, platform cache dirs ([`platform_cache_roots`]), then
     /// `extra_roots` from `--spill-allow` (union, deduped). When `tet_path` is inside a `.tet.d`
     /// package, the directory holding that package takes the place of the `.tet` parent.
+    /// A bare filename is treated as living in the current directory.
     /// [`Self::validate`] refuses `tet_path` itself as an output.
     ///
     /// # Errors
@@ -253,7 +254,14 @@ pub(crate) fn enclosing_package(dir: &Path) -> Option<PathBuf> {
 fn tet_parent_dir(tet_path: &Path) -> Result<PathBuf, TetError> {
     tet_path
         .parent()
-        .filter(|p| !p.as_os_str().is_empty())
+        // A bare filename has an empty parent, which means the current directory.
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                p
+            }
+        })
         .map(std::path::absolute)
         .ok_or_else(|| {
             TetError::Validation(format!(
