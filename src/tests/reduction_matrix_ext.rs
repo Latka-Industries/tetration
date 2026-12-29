@@ -530,3 +530,78 @@ fn metal_reductions_match_reference() {
         assert_eq!(got, head(&fx.vals));
     }
 }
+
+/// Seeded random shapes, chunks, and strided slices.
+#[test]
+fn random_layouts_match_reference() {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut pick = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut r = Report::default();
+    for case in 0..60 {
+        let dt = DTYPES[case % DTYPES.len()];
+        let datas = data_for(dt);
+        let data = datas[pick(datas.len())];
+        let rank = 1 + pick(4);
+        let shape: Vec<usize> = (0..rank)
+            .map(|_| 1 + pick(if rank > 2 { 5 } else { 12 }))
+            .collect();
+        let chunk: Vec<usize> = shape.iter().map(|&n| 1 + pick(n)).collect();
+        let codec = if pick(4) == 0 {
+            CHUNK_PAYLOAD_CODEC_V1.zstd
+        } else {
+            CHUNK_PAYLOAD_CODEC_V1.raw
+        };
+        let fx = Fixture::new(dt, data, &shape, &chunk, codec);
+        let layout = format!("{shape:?}/{chunk:?}");
+        let full = fx.plan("");
+        let mut modes = vec![Mode::Seq, Mode::Par];
+        if linear_scan::detect_contiguous_raw_span(&full, dt.elem_size()).is_some() {
+            modes.push(Mode::Linear);
+        }
+        check_scalar(
+            &mut r,
+            &fx,
+            &full,
+            &layout,
+            &scalar_expect(&fx.vals, &all),
+            &modes,
+        );
+
+        let mut sel = Vec::new();
+        let mut idx = Vec::new();
+        for &n in &shape {
+            let start = pick(n);
+            let stop = start + 1 + pick(n - start);
+            let step = 1 + pick(3);
+            sel.push(format!(
+                r#"{{"start":{start},"stop":{stop},"step":{step}}}"#
+            ));
+            idx.push((start..stop).step_by(step).collect::<Vec<_>>());
+        }
+        let out: Vec<usize> = idx.iter().map(Vec::len).collect();
+        let vals: Vec<f64> = (0..out.iter().product())
+            .map(|li| {
+                let g: Vec<usize> = coords(li, &out)
+                    .iter()
+                    .zip(&idx)
+                    .map(|(&c, i)| i[c])
+                    .collect();
+                fx.vals[linear(&g, &shape)]
+            })
+            .collect();
+        let q = format!(r#","selection":[{}]"#, sel.join(","));
+        let plan = fx.plan(&q);
+        let layout = format!("{layout}{q}");
+        let want = scalar_expect(&vals, &all);
+        check_scalar(&mut r, &fx, &plan, &layout, &want, &[Mode::Seq, Mode::Par]);
+        if rank > 1 {
+            check_axes(&mut r, &fx, &plan, &layout, &vals, &out, &all);
+        }
+    }
+    r.finish();
+}

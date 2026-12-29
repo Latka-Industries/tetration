@@ -221,3 +221,79 @@ fn transforms_use_only_kept_finite_cells() {
         }
     }
 }
+
+/// Chunk skipping must never change which cells a filter keeps.
+#[test]
+fn skipped_chunks_agree_with_brute_force() {
+    // Blocks of equal and rising values, so zone maps can skip and indexes apply.
+    let mut base: Vec<f64> = (0..48)
+        .map(|i| f64::from((i / 6) * 3 + (i % 6) / 3))
+        .collect();
+    base[12..18].fill(7.0);
+    for dt in DTYPES {
+        let mut vals = base.clone();
+        if !dt.is_integer() {
+            vals[3] = f64::NAN;
+            vals[30..36].fill(f64::NAN);
+            vals[40] = f64::INFINITY;
+        }
+        for fill in [None, Some(7.0)] {
+            let text = fill.map(|_| "7");
+            let p = Pkg::new(dt, &[48], &[3], &vals, text);
+            let null = |v: f64| v.is_nan() || Some(v) == fill;
+            let expect = |f: &dyn Fn(f64) -> bool| vals.iter().filter(|&&v| f(v)).count();
+            assert_eq!(p.count(r#""is_null":true"#), expect(&null));
+            assert_eq!(p.count(r#""is_not_null":true"#), expect(&|v| !null(v)));
+            for x in [0.0, 7.0, 13.5, 30.0] {
+                let ops: [(&str, fn(f64, f64) -> bool); 6] = [
+                    ("eq", |a, b| a == b),
+                    ("ne", |a, b| a != b),
+                    ("lt", |a, b| a < b),
+                    ("le", |a, b| a <= b),
+                    ("gt", |a, b| a > b),
+                    ("ge", |a, b| a >= b),
+                ];
+                for (name, cmp) in ops {
+                    let want = expect(&|v| if null(v) { name == "ne" } else { cmp(v, x) });
+                    let got = p.count(&format!(r#""{name}":{x}"#));
+                    assert_eq!(got, want, "{} {name} {x} fill={fill:?}", dt.wire_label());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn label_groups_match_reference() {
+    let names = ["b", "a", "b", "c", "a", "b"];
+    let vals: Vec<f64> = (0..24).map(|i| f64::from((i * 5) % 9)).collect();
+    for dt in DTYPES.into_iter().filter(|&d| d != D::F16) {
+        for chunk in [[1, 4], [4, 2], [6, 4]] {
+            let data = vals.iter().flat_map(|&v| encode(dt, v)).collect();
+            let mut w =
+                TetDatasetWrite::row_major("a", dt.wire_tag(), &[6, 4], &chunk, data).unwrap();
+            w.dim_names = Some(vec!["t".into(), "x".into()]);
+            let labels = names.map(String::from).to_vec();
+            w.coords = Some(BTreeMap::from([("t".to_owned(), CoordAxisV1 { labels })]));
+            let p = Pkg::publish(w);
+            for (start, step) in [(0, 1), (1, 2)] {
+                let mut groups: Vec<(&str, f64)> = Vec::new();
+                for i in (start..6).step_by(step) {
+                    let s: f64 = vals[i * 4..i * 4 + 4].iter().sum();
+                    match groups.iter_mut().find(|g| g.0 == names[i]) {
+                        Some(g) => g.1 += s,
+                        None => groups.push((names[i], s)),
+                    }
+                }
+                let want: Vec<f64> = groups.iter().map(|g| g.1).collect();
+                for parallel in [false, true] {
+                    let q = format!(
+                        r#","selection":[{{"start":{start},"stop":6,"step":{step}}},{{"start":0,"stop":4}}],"group_by":{{"by":"labels","axes":["t"]}},"sum":[],"execution":{{"fold_parallel":{parallel}}}"#
+                    );
+                    let ex = p.run(&q, 0).execution.unwrap();
+                    assert_eq!(ex.operation_reduced_sum.as_ref(), Some(&want), "{q}");
+                }
+            }
+        }
+    }
+}

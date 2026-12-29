@@ -330,7 +330,12 @@ impl Fixture {
     }
 
     fn ops(&self) -> Vec<K> {
-        let fill = self.vals.iter().copied().find(|v| v.is_finite()).unwrap();
+        let fill = self
+            .vals
+            .iter()
+            .copied()
+            .find(|v| v.is_finite())
+            .unwrap_or(0.0);
         OPS.iter()
             .copied()
             // `sumsq - mean²` slab variance loses precision at large offsets.

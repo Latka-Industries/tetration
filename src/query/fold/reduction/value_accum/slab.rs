@@ -262,7 +262,7 @@ impl ValueAccum {
         }
         let Ok(vals) = bytemuck::try_cast_slice::<u8, i64>(raw) else {
             let aligned: Vec<i64> = copy_unaligned(raw);
-            return self.push_u8_le_bytes(bytemuck::cast_slice(&aligned), kind);
+            return self.push_i64_le_bytes(bytemuck::cast_slice(&aligned), kind);
         };
         match kind {
             ReductionKind::Count | ReductionKind::NanCount | ReductionKind::InfCount => {
