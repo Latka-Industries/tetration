@@ -133,7 +133,8 @@ pub(crate) struct OperationPreviewFields {
     /// Row-major `order × order` population covariance (`ddof = 0`).
     pub covariance: Option<Vec<f64>>,
     pub covariance_order: Option<u64>,
-    /// Row-major `order × order` Pearson correlation.
+    /// Row-major `order × order` Pearson correlation. Entries involving a constant
+    /// variable are NaN.
     pub correlation: Option<Vec<f64>>,
     pub correlation_order: Option<u64>,
     pub nan_mean: Option<f64>,
@@ -367,6 +368,8 @@ pub struct QueryExecutionPreview {
     pub operation_covariance: Option<Vec<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_covariance_order: Option<u64>,
+    /// Row-major Pearson correlation. Entries involving a constant variable are NaN,
+    /// which JSON output writes as `null`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_correlation: Option<Vec<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]

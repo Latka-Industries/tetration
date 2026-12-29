@@ -116,7 +116,8 @@ pub enum Operation {
     Covariance {
         axes: Vec<String>,
     },
-    /// Pearson correlation matrix with samples along `axes[0]`.
+    /// Pearson correlation matrix with samples along `axes[0]`. Entries involving a
+    /// constant variable are NaN.
     Correlation {
         axes: Vec<String>,
     },

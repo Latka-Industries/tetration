@@ -265,7 +265,7 @@ Public re-exports are wired in [`engine/mod.rs`](../src/query/engine/mod.rs) and
 
 Shared by `quiet` (also the default for job `query` steps) and `table`:
 
-- `covariance` / `correlation`: quiet prints `order=N matrix=[…]` in row-major order. Table draws the grid, limited to its top-left 16×16 corner.
+- `covariance` / `correlation`: quiet prints `order=N matrix=[…]` in row-major order. Table draws the grid, limited to its top-left 16×16 corner. Undefined `correlation` entries print as `NaN`.
 - Spill and transform output files: quiet prints `spill=PATH spill_bytes=N`. Table prints the full path as `spill_path`.
 - `align`: quiet prints `op=align with=… axes=[…] aligned=true|false`, plus `mismatched=[…]` for failed axes. Table adds each axis's extents and mismatch reason.
 - `all_finite` / `any_nan` / `any_inf` over axes or windows: quiet prints `values=[true,null]` and table lists one cell per row. `null` marks a window below `min_count`.
@@ -674,6 +674,8 @@ Population **`var` / `std`**, `ddof = 0`. When a filter keeps no cells, `mean`, 
 | Index found | `"operation_argmin_index": 3` | `Some(Some(3))` |
 
 Check for the key itself to tell the first two apart; a lookup that defaults to null hides the difference. `operation_reduced_argmin` and `operation_reduced_argmax` put `null` in the affected position (`Vec<Option<u64>>` in Rust).
+
+**`correlation`** returns NaN for every entry that involves a constant variable, including that variable's diagonal. This covers a selection with a single observation, where every variable is constant. In-memory, spilled, and distributed execution agree. JSON output (`full`, `json`, `stats`, jobs, and the C API) writes these entries as `null`; `quiet` and `table` print `NaN`.
 
 ### Dtypes
 

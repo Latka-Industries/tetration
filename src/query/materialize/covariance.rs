@@ -143,20 +143,34 @@ fn population_covariance_matrix<T: StatElem>(
     Ok(cov)
 }
 
-fn correlation_from_covariance(cov: &[f64], n_var: usize) -> Vec<f64> {
+/// Whether every observation of variable `var` is equal. Comparing the observations
+/// catches constant variables whose rounded mean leaves a tiny nonzero variance.
+#[allow(clippy::float_cmp)]
+fn is_constant<T: StatElem>(values: &[T], layout: Matrix2dLayout, var: usize) -> bool {
+    let first = value_at(values, layout, 0, var);
+    (1..layout.n_obs).all(|i| value_at(values, layout, i, var) == first)
+}
+
+/// Pearson correlation. Every entry that involves a constant variable, including its
+/// diagonal, is undefined and comes back as NaN.
+fn correlation_from_covariance(cov: &[f64], n_var: usize, constant: &[bool]) -> Vec<f64> {
     let mut out = vec![0.0; n_var * n_var];
     let mut std = vec![0.0; n_var];
     for j in 0..n_var {
         let v = cov[j * n_var + j];
-        std[j] = if v > 0.0 { v.sqrt() } else { 0.0 };
+        std[j] = if v > 0.0 && !constant[j] {
+            v.sqrt()
+        } else {
+            0.0
+        };
     }
     for j in 0..n_var {
         for k in 0..n_var {
             let idx = j * n_var + k;
-            if j == k {
+            if std[j] == 0.0 || std[k] == 0.0 {
+                out[idx] = f64::NAN;
+            } else if j == k {
                 out[idx] = 1.0;
-            } else if std[j] == 0.0 || std[k] == 0.0 {
-                out[idx] = 0.0;
             } else {
                 out[idx] = cov[idx] / (std[j] * std[k]);
             }
@@ -206,7 +220,10 @@ pub(crate) fn run_covariance_correlation_on<T: StatElem>(
     let order = u64::try_from(layout.n_var)
         .map_err(|_| TetError::Validation("covariance matrix order overflow".into()))?;
     let matrix = if correlation {
-        correlation_from_covariance(&cov, layout.n_var)
+        let constant: Vec<bool> = (0..layout.n_var)
+            .map(|j| is_constant(values, layout, j))
+            .collect();
+        correlation_from_covariance(&cov, layout.n_var, &constant)
     } else {
         cov
     };
