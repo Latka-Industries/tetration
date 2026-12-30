@@ -307,4 +307,23 @@ function render() {
   }
 }
 render();
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => location.reload());
+
+const APPEARANCE_KEY = "tetration-bench-appearance";
+const themeButton = document.getElementById("theme");
+const syncThemeButton = () => {
+  const dark = document.documentElement.classList.contains("dark");
+  const next = dark ? "light" : "dark";
+  themeButton.setAttribute("aria-checked", dark ? "true" : "false");
+  themeButton.title = `Switch to ${next} theme`;
+  themeButton.setAttribute("aria-label", `Switch to ${next} theme`);
+};
+syncThemeButton();
+themeButton.addEventListener("click", () => {
+  const next = document.documentElement.classList.contains("dark") ? "light" : "dark";
+  localStorage.setItem(APPEARANCE_KEY, next);
+  location.reload();
+});
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  const stored = localStorage.getItem(APPEARANCE_KEY);
+  if (stored !== "light" && stored !== "dark") location.reload();
+});

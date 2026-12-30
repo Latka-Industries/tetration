@@ -10,7 +10,16 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@100..900&display=swap">
 <script src="./data.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-<link rel="stylesheet" href="./chart.css?v=docs-theme">
+<script>
+(() => {
+  const stored = localStorage.getItem("tetration-bench-appearance");
+  const dark = stored === "dark" || (stored !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.classList.toggle("dark", dark);
+  document.documentElement.classList.toggle("light", stored === "light" || (stored !== "dark" && !dark));
+  document.documentElement.style.colorScheme = dark ? "dark" : "light";
+})();
+</script>
+<link rel="stylesheet" href="./chart.css?v=theme-toggle">
 </head>
 <body>
 <main>
@@ -28,6 +37,10 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 1.75A1.75 1.75 0 0 1 4.25 0h8.5A1.75 1.75 0 0 1 14.5 1.75v12.5A1.75 1.75 0 0 1 12.75 16h-8.5A1.75 1.75 0 0 1 2.5 14.25V1.75zM4.25 1.5a.25.25 0 0 0-.25.25v12.5c0 .138.112.25.25.25h8.5a.25.25 0 0 0 .25-.25V1.75a.25.25 0 0 0-.25-.25h-8.5zM5.5 4.25A.75.75 0 0 1 6.25 3.5h4.5a.75.75 0 0 1 0 1.5h-4.5A.75.75 0 0 1 5.5 4.25zm0 3A.75.75 0 0 1 6.25 6.5h4.5a.75.75 0 0 1 0 1.5h-4.5A.75.75 0 0 1 5.5 7.25zm0 3A.75.75 0 0 1 6.25 9.5h2.5a.75.75 0 0 1 0 1.5h-2.5A.75.75 0 0 1 5.5 10.25z"/></svg>
         Docs
       </a>
+      <button type="button" class="theme" id="theme" role="switch" aria-checked="false" title="Switch to dark theme" aria-label="Switch to dark theme">
+        <svg class="sun" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11.5A3.5 3.5 0 1 0 8 4.5a3.5 3.5 0 0 0 0 7zm0-9.25a.75.75 0 0 1 .75.75v1a.75.75 0 0 1-1.5 0V3A.75.75 0 0 1 8 2.25zm0 10.5a.75.75 0 0 1 .75.75v1a.75.75 0 0 1-1.5 0v-1a.75.75 0 0 1 .75-.75zM2.25 8A.75.75 0 0 1 3 7.25h1a.75.75 0 0 1 0 1.5H3A.75.75 0 0 1 2.25 8zm9.75 0a.75.75 0 0 1 .75-.75h1a.75.75 0 0 1 0 1.5h-1A.75.75 0 0 1 12 8zM4.05 4.05a.75.75 0 0 1 1.06 0l.7.7a.75.75 0 1 1-1.06 1.06l-.7-.7a.75.75 0 0 1 0-1.06zm6.14 6.14a.75.75 0 0 1 1.06 0l.7.7a.75.75 0 1 1-1.06 1.06l-.7-.7a.75.75 0 0 1 0-1.06zM11.95 4.05a.75.75 0 0 1 0 1.06l-.7.7A.75.75 0 1 1 10.19 4.75l.7-.7a.75.75 0 0 1 1.06 0zM5.81 10.19a.75.75 0 0 1 0 1.06l-.7.7A.75.75 0 1 1 4.05 10.9l.7-.7a.75.75 0 0 1 1.06 0z"/></svg>
+        <svg class="moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 1.6a.75.75 0 0 1 .82.97 5.25 5.25 0 0 0 6.41 6.41.75.75 0 0 1 .88 1.08A6.75 6.75 0 1 1 5.94 1.69a.75.75 0 0 1 .26-.09z"/></svg>
+      </button>
     </nav>
   </div>
   <p id="summary"></p>
@@ -109,6 +122,6 @@
     </div>
   </div>
 </main>
-<script src="./chart.js?v=docs-theme"></script>
+<script src="./chart.js?v=theme-toggle"></script>
 </body>
 </html>
