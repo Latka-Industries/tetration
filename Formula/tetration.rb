@@ -2,8 +2,8 @@
 class Tetration < Formula
   desc "Mmap-oriented chunked tensor format and tet CLI (query, convert, export, info)"
   homepage "https://docs.tetration.sh"
-  url "https://github.com/Latka-Industries/tetration/archive/refs/tags/v0.8.3.tar.gz"
-  sha256 "cb215cf19859044dfd33998566036f347d23519f2d6c3488d39785758647b526"
+  url "https://github.com/Latka-Industries/tetration/archive/refs/tags/v0.9.0.tar.gz"
+  sha256 "0a6b4cd1f2e33c1bdb7aca2774717c74e6ff0e792cb528bd1ede1136c0cf40b1"
   license any_of: ["MIT", "Apache-2.0"]
 
   depends_on "pkgconf" => :build
