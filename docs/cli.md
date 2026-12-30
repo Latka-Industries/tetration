@@ -95,6 +95,7 @@ Exit code **1** when verification fails (CI-friendly). Manual smoke fixtures: [`
 | `--preview N`       | Cap preview sample values when executing (all dtypes; `--preview-f32` alias; default **64** for `full`/`json`, **0** for `stats`/`plan`/`quiet`/`table`)         |
 | `--device DEVICE`   | Tier-A/B device routing (`cpu`, `auto`, `metal`, `cuda`, `cuda:N`, `rocm`, `rocm:N`, `cuda:multi`, `rocm:multi`); overrides query `execution.device`; needs `-x` |
 | `--spill-allow DIR` | Extra spill roots (repeatable; needs `-x` and `-t`)                                                                                                              |
+| `--serve`           | Keep `-t` open and run one JSON query per stdin line. Each stdout line is `{"elapsed_s":…,"response":…}`. Needs `-x`. `--format` must be `stats`, `json`, or `full`. |
 
 Quiet and table output also cover `covariance` / `correlation` matrices and `align` checks. Both print per-axis and windowed boolean and `arg_min` / `arg_max` reductions. They print `null` for a window below `min_count` and for any `arg_min` / `arg_max` result with no cells. See [CLI query output](query_engine.md#cli-query-output).
 

@@ -15,6 +15,7 @@ from benchmark.log import format_elapsed, log
 from benchmark.source import parallel_source, reduce_source_op
 from benchmark.spec import verify_case
 from benchmark.tet import (
+    close_query_session,
     run_convert,
     run_scalar_sum_sanity,
     run_tet_op,
@@ -262,6 +263,7 @@ def _bench_align_group(
                 f"— check note if format semantics differ",
             )
 
+    close_query_session(case.tet_out)
     delete_path_logged(case.tet_out, "delete align_group .tet")
     pkg = Path(str(case.tet_out) + ".d")
     delete_path_logged(pkg, "delete align_group package")
@@ -310,6 +312,7 @@ def bench_case(
             convert_s = run_convert(tet, case.src, case.tet_out, jobs)
             log(f"convert done in {format_elapsed(convert_s)}")
             delete_path_logged(case.src, "delete source")
+            close_query_session(case.tet_out)
             delete_path_logged(case.tet_out, "delete .tet")
         return BenchRow(case=case, convert_s=convert_s, chunks=None, ops={}, injection=injected)
 
@@ -413,6 +416,7 @@ def bench_case(
                     f"warning: {op} mismatch source vs .tet (|Δ|={delta:.6g}) "
                     f"— check note if format semantics differ",
                 )
+        close_query_session(case.tet_out)
         delete_path_logged(case.tet_out, "delete .tet")
 
     report_case = case

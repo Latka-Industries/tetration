@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import math
 import os
@@ -117,17 +118,52 @@ class TetOpTiming:
     memory_strategy: str | None
 
 
-def _run_query_once(
+_SESSIONS: dict[tuple[str, str, str | None], subprocess.Popen[str]] = {}
+
+
+def _close_sessions() -> None:
+    for proc in _SESSIONS.values():
+        if proc.stdin:
+            proc.stdin.close()
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    _SESSIONS.clear()
+
+
+atexit.register(_close_sessions)
+
+
+def close_query_session(tet_path: Path) -> None:
+    """Stop the in-process query server for `tet_path`, if one is running."""
+    dead = [key for key in _SESSIONS if key[1] == str(tet_path)]
+    for key in dead:
+        proc = _SESSIONS.pop(key)
+        if proc.stdin:
+            proc.stdin.close()
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def _session(
     tet: Path,
     tet_path: Path,
-    body: str,
-    *,
     device: str | None,
-) -> dict:
+) -> subprocess.Popen[str]:
+    key = (str(tet), str(tet_path), device)
+    proc = _SESSIONS.get(key)
+    if proc is not None and proc.poll() is None:
+        return proc
     env = {**os.environ, "TET_NO_QUERY_HISTORY": "1"}
     cmd = [
         str(tet),
         "query",
+        "--serve",
         "--tet",
         str(tet_path),
         "--execute",
@@ -138,17 +174,46 @@ def _run_query_once(
     ]
     if device:
         cmd.extend(["--device", device])
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         cmd,
-        input=body,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        capture_output=True,
         env=env,
-        check=False,
     )
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr or proc.stdout or "tet query failed")
-    return json.loads(proc.stdout)
+    _SESSIONS[key] = proc
+    return proc
+
+
+def _run_query_once(
+    tet: Path,
+    tet_path: Path,
+    body: str,
+    *,
+    device: str | None,
+) -> tuple[float, dict]:
+    """Run one query in a process that already has `tet_path` open.
+
+    Returns the in-process elapsed seconds and the stats payload.
+    """
+    proc = _session(tet, tet_path, device)
+    if proc.stdin is None or proc.stdout is None:
+        raise RuntimeError("tet query --serve pipes are closed")
+    proc.stdin.write(body.replace("\n", "") + "\n")
+    proc.stdin.flush()
+    line = proc.stdout.readline()
+    if not line:
+        err = proc.stderr.read() if proc.stderr else ""
+        raise RuntimeError(err or "tet query --serve exited")
+    payload = json.loads(line)
+    if "error" in payload:
+        raise RuntimeError(str(payload["error"]))
+    elapsed = payload.get("elapsed_s")
+    response = payload.get("response")
+    if not isinstance(elapsed, (int, float)) or not isinstance(response, dict):
+        raise RuntimeError(f"tet query --serve returned {payload!r}")
+    return float(elapsed), response
 
 
 def run_tet_op(
@@ -182,9 +247,7 @@ def run_tet_op(
             pass
 
     log(f".tet {label}{par_tag}: timed pass …")
-    t0 = time.perf_counter()
-    payload = _run_query_once(tet, tet_path, body, device=tet_device)
-    elapsed = time.perf_counter() - t0
+    elapsed, payload = _run_query_once(tet, tet_path, body, device=tet_device)
 
     execution = payload.get("execution") or {}
     read_plan = payload.get("read_plan") or {}

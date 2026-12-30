@@ -8,13 +8,13 @@ use crate::utils::wire;
 
 use super::elem::ChunkElem;
 
-pub(super) struct PreparedChunk<'a> {
-    pub(super) bytes_read: u64,
-    pub(super) raw_bytes: Cow<'a, [u8]>,
-    pub(super) nelem: usize,
-    pub(super) tile: Vec<u64>,
-    pub(super) chunk_coord: [u64; MAX_NDIM],
-    pub(super) ndim: usize,
+pub(crate) struct PreparedChunk<'a> {
+    pub(crate) bytes_read: u64,
+    pub(crate) raw_bytes: Cow<'a, [u8]>,
+    pub(crate) nelem: usize,
+    pub(crate) tile: Vec<u64>,
+    pub(crate) chunk_coord: [u64; MAX_NDIM],
+    pub(crate) ndim: usize,
 }
 
 fn u64_to_usize(field: &'static str, v: u64) -> Result<usize, TetError> {
@@ -80,7 +80,7 @@ pub fn planned_chunk_mmap_slices<'a>(
     Ok(out)
 }
 
-pub(super) fn prepare_chunk<'a, E: ChunkElem>(
+pub(crate) fn prepare_chunk<'a, E: ChunkElem>(
     mmap: &'a [u8],
     plan: &ReadPlan,
     c: &PlannedChunkIo,

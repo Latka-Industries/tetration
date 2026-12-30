@@ -14,9 +14,13 @@
 - The `parse_query_json` fuzz target now checks that every accepted query survives serialization, with new seeds for named axes and pipeline `write` steps. The test suite runs the same check over fixtures and fuzz seeds (THI-918).
 - Generated query tests compare windowed, filtered, and metadata-aware queries with a simple reference for every writer. They also check that chunk layout, zone maps, memory budget, and parallelism leave results unchanged (THI-919).
 - Generated round-trip tests check that values and metadata survive Parquet, HDF5, and Zarr imports and multi-part package publishes, and that unsupported input is rejected (THI-920).
+- `tet query --serve` keeps a `.tet` open and runs one JSON query per stdin line. Each reply includes the in-process elapsed time.
 
 ### Changed
 
+- `bench-large` times `.tet` queries through `tet query --serve`, so the reported time excludes process start.
+- Transform pass 2 writes dense tiles as contiguous slices. A fully covered dense spill streams those tiles to the file instead of mapping the whole output, and each worker writes its own slice.
+- The benchmark `transform_l2` peer accumulates squares in `f64`.
 - `nan_mean`, `nan_std`, `nan_count`, and `inf_count` are faster on data that contains NaN or inf. `any_inf`, `any_nan`, and `all_finite` stop reading once their answer is decided.
 - Faster CPU scalar reductions on `f32` and `f64` data. Sums, variances, `nan_mean`, `nan_std`, `any_inf`, `nan_count`, and `inf_count` use vectorized kernels, large raw chunks are read in buffered pieces, and `count` no longer reads payload bytes in out-of-core scans.
 - `all_finite`, `any_nan`, and `any_inf` windows with fewer cells than `min_count` return `null`. In Rust these reduced fields are now `Vec<Option<bool>>` (THI-928).

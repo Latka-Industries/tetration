@@ -123,6 +123,7 @@ fn run_read(cmd: Commands) -> Result<(), String> {
             preview,
             spill_allow,
             device,
+            serve,
         } => run_query_cmd(QueryCli {
             query,
             tet,
@@ -132,6 +133,7 @@ fn run_read(cmd: Commands) -> Result<(), String> {
             preview,
             spill_allow,
             device,
+            serve,
         }),
         Commands::Qhist(args) => run_qhist(args.cmd, args.clear),
         Commands::Verify {
@@ -186,10 +188,20 @@ struct QueryCli {
     preview: Option<usize>,
     spill_allow: Vec<std::path::PathBuf>,
     device: Option<String>,
+    serve: bool,
 }
 
 fn run_query_cmd(q: QueryCli) -> Result<(), String> {
     let stdout = resolve_stdout(q.quiet, q.format);
+    if q.serve {
+        return query::run_query_serve(query::QueryServeOpts {
+            tet: q.tet,
+            stdout,
+            preview: q.preview,
+            spill_allow: q.spill_allow,
+            device: q.device,
+        });
+    }
     let (raw, path_hint) = read_query_payload(q.query.as_deref()).map_err(cli_error)?;
     let trimmed = raw.trim();
     let format = query_input_format(path_hint.as_deref(), trimmed);

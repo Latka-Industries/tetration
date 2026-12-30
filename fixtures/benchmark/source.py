@@ -499,7 +499,8 @@ def _l2_norm(case: BenchCase) -> float:
     total = 0.0
     slabs, _ = _iter_source_slabs(case)
     for slab in slabs:
-        total += float((slab * slab).sum())
+        wide = np.asarray(slab, dtype=np.float64)
+        total += float(np.square(wide).sum())
     return math.sqrt(total)
 
 

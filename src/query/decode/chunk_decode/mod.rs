@@ -14,7 +14,7 @@ pub(crate) use elem::{ChunkElem, FoldChunkElem};
 // Re-export the former flat-module `pub`/`pub(crate)` surface so call sites keep
 // `chunk_decode::…` paths. Some symbols are only used inside this directory today.
 #[allow(unused_imports)]
-pub(crate) use prepare::{decode_planned_chunk_bytes, planned_chunk_stored_slice};
+pub(crate) use prepare::{decode_planned_chunk_bytes, planned_chunk_stored_slice, prepare_chunk};
 
 #[allow(unused_imports)]
 pub(crate) use visit::{

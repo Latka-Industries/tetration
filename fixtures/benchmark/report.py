@@ -157,7 +157,7 @@ def _build_markdown_lines(
         "pool with as many workers as `.tet`; `.tet` sets `execution.fold_parallel`. "
         "`speedup` is source time / `.tet` time in the same mode",
         f"- **`.tet`:** `tet query --execute --device {tet_device or DEFAULT_TET_DEVICE}` "
-        "(stats JSON), wall time including process start; align/group_by uses two page-cache warms then ST + parallel timed runs",
+        "(stats JSON), in-process time from `tet query --serve` with the file already open; align/group_by uses two page-cache warms then ST + parallel timed runs",
         f"- **Ops skipped:** {skip_ops}",
         *(
             f"- **Injected ({row.case.format}/{row.case.tier}):** "
