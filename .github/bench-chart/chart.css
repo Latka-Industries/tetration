@@ -1,5 +1,6 @@
-:root {
-  color-scheme: light dark;
+:root,
+html.light {
+  color-scheme: light;
   --bg: hsl(0 0% 100%);
   --card: hsl(0 0% 100%);
   --text: hsl(240 10% 3.9%);
@@ -13,8 +14,23 @@
   --shadow: 0 1px 2px hsl(240 10% 3.9% / 0.04);
   --radius: 0.625rem;
 }
+html.dark {
+  color-scheme: dark;
+  --bg: hsl(240 10% 3.9%);
+  --card: hsl(240 10% 6%);
+  --text: hsl(0 0% 98%);
+  --muted: hsl(240 5% 64.9%);
+  --line: hsl(240 3.7% 15.9%);
+  --chip: hsl(240 3.7% 15.9%);
+  --brand: #2dd4bf;
+  --st: hsl(240 5% 64.9%);
+  --worse: #f87171;
+  --better: #4ade80;
+  --shadow: none;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  html:not(.light) {
+    color-scheme: dark;
     --bg: hsl(240 10% 3.9%);
     --card: hsl(240 10% 6%);
     --text: hsl(0 0% 98%);
@@ -73,6 +89,23 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -0.02em; }
 }
 .nav a:hover, .nav a:focus-visible { color: var(--brand); border-color: color-mix(in srgb, var(--brand) 45%, var(--line)); }
 .nav svg { width: 14px; height: 14px; fill: currentColor; }
+.theme {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: calc(var(--radius) - 2px);
+  color: var(--muted);
+  background: var(--card);
+  cursor: pointer;
+}
+.theme:hover, .theme:focus-visible { color: var(--brand); border-color: color-mix(in srgb, var(--brand) 45%, var(--line)); }
+.theme svg { width: 14px; height: 14px; fill: currentColor; }
+.theme .moon, html.dark .theme .sun { display: none; }
+html.dark .theme .moon { display: block; }
 #summary { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
 #summary a { color: var(--brand); }
 h2 { margin: 28px 0 10px; font-size: 13px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
