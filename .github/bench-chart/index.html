@@ -248,8 +248,10 @@ function render() {
       interaction: { mode: "index", axis: "y", intersect: false },
       plugins: { tooltip: { callbacks: { label: (c) => {
         const mode = MODES[c.datasetIndex], op = ops[c.dataIndex];
-        const parts = formats.map((f) => `${f} ${fmtSpeedup(last, op, mode, f)}`).join(", ");
-        return `${c.dataset.label}: ${fmtX(c.raw)} (${parts})`;
+        return [
+          `${c.dataset.label}: ${fmtX(c.raw)}`,
+          ...formats.map((f) => `  ${f} ${fmtSpeedup(last, op, mode, f)}`),
+        ];
       } } } },
       scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v}×` } }, y: { ticks: { autoSkip: false } } },
     },
