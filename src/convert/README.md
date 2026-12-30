@@ -37,9 +37,10 @@ Returns `ConvertReport` (dataset names, dims, `skipped` paths, history row, elap
 | `cf.rs`                      | CF conventions: `scale_factor`, `add_offset`, fill values  |
 | `hdf5.rs` / `hdf5_shared.rs` | HDF5 traversal and dtype mapping                           |
 | `netcdf.rs`                  | NetCDF variables and dims                                  |
-| `zarr.rs`                    | Zarr v2/v3 metadata, codec checks, byte swap + chunk keys  |
+| `zarr.rs` / `zarr_io.rs`     | Zarr v2/v3 metadata, codec checks, local or `s3://` chunk keys |
+| `s3.rs`                      | `s3://` object download or Zarr prefix convert             |
 | `numpy.rs`                   | `.npy` / `.npz`                                     |
-| `csv.rs` / `category.rs`     | CSV/TSV columns + category codes                           |
+| `csv.rs` / `category.rs` / `column_buf.rs` | CSV/TSV/Parquet columns tiled from in-memory buffers |
 | `parquet.rs`                 | Parquet columns (feature-gated)                            |
 
 ## Pipeline

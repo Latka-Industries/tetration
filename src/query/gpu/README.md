@@ -16,6 +16,7 @@ Do **not** enable `tetration-gpu` and `tetration-rocm` together.
 
 | File                | Role                                              |
 | ------------------- | ------------------------------------------------- |
+| `host.rs`           | Shared `GpuScalarReduce` trait for CUDA / ROCm / Metal |
 | `scalar_fold.rs`    | Dense buffer → device kernel → scalar result      |
 | `streaming_fold.rs` | Chunk stream to device when host RAM insufficient |
 | `multi.rs`          | Shard chunks across multiple GPUs                 |

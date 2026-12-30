@@ -8,6 +8,9 @@ Turns a validated `QueryDocument` + catalog into a **`ReadPlan`**: which chunks 
 | -------------- | -------------------------------------------------------------------------- |
 | `selection.rs` | Resolve `selection` / axis slices against dataset shape and coord metadata |
 | `read_plan.rs` | Build `PlannedChunkIo` list, logical dims, byte estimates                  |
+| `zone_pushdown.rs` | Conservative chunk skip from zone-map stats vs `filter` |
+| `index_pushdown.rs` | Chunk allow-lists from `value_postings`, `sorted_axis_range`, and `coord_label_postings` |
+| `fetch.rs` | Byte-range plan for store-backed `packed.tet` queries |
 
 ## Inputs
 

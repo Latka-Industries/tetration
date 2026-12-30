@@ -15,7 +15,7 @@ The `_parallel` variants check before any write that planned chunks cover distin
 
 | File / dir                   | Role                                                  |
 | ---------------------------- | ----------------------------------------------------- |
-| `f32.rs`, `f64.rs`, `f16.rs` | Float decode + scatter                                |
+| `f32.rs`, `float.rs`         | `f32` decode + scatter; shared `f16` / `f64` path     |
 | `int/`                       | `u8`–`i64` materialize and integer folds              |
 | `logical.rs`                 | `MaterializedLogical` — type-erased backing for stats |
 | `selection.rs`               | Build logical view from materialized or spill file    |

@@ -11,17 +11,20 @@
 | `publish_carry.rs`                                         | Publish carries `CURRENT` forward, with or without GC |
 | `merge_metadata.rs`                                        | Metadata kept across multi-part merge   |
 | `query.rs`, `fold.rs`, `reduction.rs`, `covariance.rs`     | Query execution and aggregates          |
-| `query_wire.rs`                                            | Query wire round trips and validation   |
-| `reduction_matrix*.rs`                                     | Every reduction × dtype × fold path     |
+| `query_wire.rs`, `generated_query.rs`                      | Query wire round trips, validation, and generated query oracles |
+| `reduction_matrix*.rs`                                     | Every reduction × dtype × fold path, including GPU hardware cases |
 | `null_results.rs`                                          | Null reduction results and their output |
-| `output_paths.rs`, `bare_tet_path.rs`                      | Output path safety and bare filenames   |
-| `resolve_axes.rs`, `resolve_selection.rs`                  | Selection resolution                    |
-| `convert.rs`, `convert_regression.rs`, `export.rs`         | Foreign format round trips              |
-| `verify.rs`, `verify_fixtures.rs`, `repair.rs`             | Health checks and repair                |
-| `cli_output.rs`, `cli_info.rs`, `cli_history.rs`           | CLI formatters                          |
+| `output_paths.rs`, `bare_tet_path.rs`, `spill_in_place.rs` | Output path safety, bare filenames, and in-place spill refusal |
+| `resolve_axes.rs`, `resolve_selection.rs`, `coord_labels.rs` | Selection resolution and coordinate labels |
+| `convert.rs`, `convert_regression.rs`, `export.rs`, `generated_roundtrip.rs` | Foreign format round trips |
+| `verify.rs`, `verify_fixtures.rs`, `repair.rs`, `reject_corpus.rs` | Health checks, repair, and reject corpus |
+| `cli_output.rs`, `cli_output_results.rs`, `cli_info.rs`, `cli_history.rs`, `cli_convert.rs`, `cli_package.rs`, `cli_run.rs`, `cli_semantics.rs` | CLI formatters and commands |
+| `package.rs`, `package_verify.rs`, `publish.rs`, `gc.rs`, `shard.rs`, `store*.rs` | Packages, publish, GC, and store backends |
+| `job.rs`, `semantics.rs`, `zone.rs`, `secondary_index.rs`, `stream_zone_fill.rs` | Jobs, declared semantics, zone maps, and indexes |
+| `distributed.rs`, `linear_scan_source.rs`, `parallel_overlap.rs`, `parallel_partial_fold.rs` | Distributed folds, retained file handles, and parallel plan checks |
 | `concurrent_query.rs`, `device.rs`, `fs_device.rs`         | Concurrency and device routing          |
 | `ffi.rs`                                                   | C ABI smoke (feature-gated)             |
-| `layout_roundtrip.rs`, `utils.rs`, `variance_simd.rs`      | Layout and SIMD unit coverage           |
+| `layout_roundtrip.rs`, `utils.rs`, `variance_simd.rs`, `write_invariants.rs`, `conformance.rs` | Layout, SIMD, write invariants, and the conformance pack |
 
 ## Running
 

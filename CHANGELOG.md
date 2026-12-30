@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-30
+
 ### Added
 
 - `tet publish --drop DATASET` leaves a published dataset out of the next generation. Jobs accept a matching `drop` list (THI-903).
@@ -100,6 +102,10 @@
 - Multiprocess distributed reads keep NaN and infinite values and apply `filter` / `label_filter`. Sharded folds refuse per-axis, `group_by`, and `window` reductions, which they had computed as one scalar, and resolve `null_count` fill from the dataset.
 - `nan_mean`, `nan_std`, `nan_count`, `inf_count`, and `null_count` now return correct results on the per-axis and windowed fold paths, and on the `f64`, `f16`, and integer scalar fold paths that previously returned NaN or 0.
 - `bench-large` source timings now compute only the requested op, so comparisons with `.tet` no longer charge Python for every statistic.
+
+### Notes
+
+- Semver minor from 0.8.3 for the post-0.8.3 audit, CPU, and bench cut (THI-935). Layout / package / C ABI / conformance pack milestone unchanged (**0.7.0**). Breaking query and publish answers: empty `arg_*` and sub-`min_count` boolean windows return `null`; a constant variable `correlation` is NaN; overwriting a published dataset takes `--replace`. Pin **tet-py** and the docs site after crates.io publish.
 
 ## [0.8.3] - 2026-10-25
 
