@@ -10,62 +10,199 @@
 <style>
   :root {
     color-scheme: light dark;
-    --bg: #f6f7f9; --card: #fff; --text: #1c2330; --muted: #5f6b7c; --line: #dfe3e9;
-    --worse: #c0392b; --better: #1e8449;
+    --bg: #f5f6f8;
+    --card: #fff;
+    --text: #1d1f20;
+    --muted: #5c6770;
+    --line: #e6e8eb;
+    --chip: #f0f2f4;
+    --worse: #c0392b;
+    --better: #1a7f4b;
+    --shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #11151c; --card: #1a2029; --text: #e6eaf0; --muted: #9aa5b5; --line: #2d3643; --worse: #ff8a7a; --better: #6fd39a; }
+    :root {
+      --bg: #0f1419;
+      --card: #171d24;
+      --text: #e8edf2;
+      --muted: #9aa6b2;
+      --line: #2a333d;
+      --chip: #222a33;
+      --worse: #ff8a7a;
+      --better: #6fd39a;
+      --shadow: none;
+    }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
-  main { max-width: 1200px; margin: 0 auto; padding: 24px 16px 48px; }
-  h1 { margin: 0; font-size: 26px; }
-  .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 56px; }
+  .top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px 16px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; flex-direction: column; gap: 2px; }
+  .kicker {
+    margin: 0;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -0.02em; }
   .nav { display: flex; gap: 8px; }
-  .nav a { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); background: var(--card); }
+  .nav a {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: var(--muted);
+    background: var(--card);
+    text-decoration: none;
+    font-size: 13px;
+  }
   .nav a:hover, .nav a:focus-visible { color: var(--text); border-color: var(--muted); }
-  .nav svg { width: 18px; height: 18px; fill: currentColor; }
-  h2 { margin: 32px 0 12px; font-size: 20px; }
-  h3 { margin: 0 0 2px; font-size: 16px; }
+  .nav svg { width: 14px; height: 14px; fill: currentColor; }
+  #summary { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
+  #summary a { color: var(--text); }
+  h2 { margin: 28px 0 10px; font-size: 13px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+  h3 { margin: 0; font-size: 14px; font-weight: 650; }
   p { margin: 0; color: var(--muted); }
   a { color: inherit; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 16px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-top: 16px;
+  }
+  .kpi {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px 12px 8px;
+    box-shadow: var(--shadow);
+    min-width: 0;
+  }
+  .kpi .label { color: var(--muted); font-size: 12px; font-weight: 600; }
+  .kpi .value {
+    margin-top: 4px;
+    font-size: 22px;
+    font-weight: 650;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi .meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 4px;
+    min-height: 28px;
+  }
+  .delta { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .delta.worse { color: var(--worse); }
+  .delta.better { color: var(--better); }
+  .spark { width: 72px; height: 28px; flex: 0 0 auto; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 12px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 14px;
+    min-width: 0;
+    box-shadow: var(--shadow);
+  }
   .wide { grid-column: 1 / -1; }
-  .head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
-  .head p, .note { font-size: 13px; }
-  .plot { position: relative; height: 300px; }
-  .stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
+  .head p, .note { font-size: 12px; }
+  .plot { position: relative; height: 280px; }
+  .stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .fill { display: flex; flex-direction: column; }
-  .plot.tall { flex: 1; min-height: 520px; height: auto; }
-  .plot.short { height: 130px; }
-  select { font: inherit; font-size: 13px; padding: 3px 6px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
-  label { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
-  .scroll { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  th, td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: right; }
-  th:first-child, td:first-child { text-align: left; }
-  th { color: var(--muted); font-weight: 600; }
-  .worse { color: var(--worse); }
-  .better { color: var(--better); }
+  .plot.tall { flex: 1; min-height: 500px; height: auto; }
+  .plot.short { height: 120px; }
+  select {
+    font: inherit;
+    font-size: 12px;
+    padding: 4px 8px;
+    background: var(--chip);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+  label { font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  .scroll { overflow-x: auto; padding: 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th, td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: right; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  th {
+    position: sticky;
+    top: 0;
+    background: var(--card);
+    color: var(--muted);
+    font-weight: 650;
+    font-size: 11px;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
+  tbody tr:hover td { background: var(--chip); }
+  .fmt {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .swatch { width: 8px; height: 8px; border-radius: 99px; }
+  .pill {
+    display: inline-block;
+    min-width: 3.6em;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--chip);
+    font-size: 12px;
+  }
+  .pill.worse { color: var(--worse); background: color-mix(in srgb, var(--worse) 12%, var(--card)); }
+  .pill.better { color: var(--better); background: color-mix(in srgb, var(--better) 12%, var(--card)); }
+  @media (max-width: 640px) {
+    h1 { font-size: 20px; }
+    .kpi .value { font-size: 20px; }
+  }
 </style>
 </head>
 <body>
 <main>
   <div class="top">
-    <h1>Tetration bench smoke</h1>
+    <div class="brand">
+      <p class="kicker">Tetration</p>
+      <h1>Bench smoke</h1>
+    </div>
     <nav class="nav" aria-label="Tetration links">
       <a href="https://github.com/Latka-Industries/tetration" title="Tetration on GitHub" aria-label="Tetration on GitHub">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+        GitHub
       </a>
       <a href="https://docs.tetration.sh" title="Tetration docs" aria-label="Tetration docs">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 1.75A1.75 1.75 0 0 1 4.25 0h8.5A1.75 1.75 0 0 1 14.5 1.75v12.5A1.75 1.75 0 0 1 12.75 16h-8.5A1.75 1.75 0 0 1 2.5 14.25V1.75zM4.25 1.5a.25.25 0 0 0-.25.25v12.5c0 .138.112.25.25.25h8.5a.25.25 0 0 0 .25-.25V1.75a.25.25 0 0 0-.25-.25h-8.5zM5.5 4.25A.75.75 0 0 1 6.25 3.5h4.5a.75.75 0 0 1 0 1.5h-4.5A.75.75 0 0 1 5.5 4.25zm0 3A.75.75 0 0 1 6.25 6.5h4.5a.75.75 0 0 1 0 1.5h-4.5A.75.75 0 0 1 5.5 7.25zm0 3A.75.75 0 0 1 6.25 9.5h2.5a.75.75 0 0 1 0 1.5h-2.5A.75.75 0 0 1 5.5 10.25z"/></svg>
+        Docs
       </a>
     </nav>
   </div>
   <p id="summary"></p>
 
   <div id="content" hidden>
+    <div class="kpis" id="kpis"></div>
+
     <h2>Latest run</h2>
     <div class="grid">
       <div class="stack">
@@ -170,6 +307,9 @@ const speedup = (run, op, mode, fmt) => {
   const t = timeAt(run, "tet", op, mode, fmt), s = timeAt(run, "source", op, mode, fmt);
   return t > 0 && s > 0 ? s / t : null;
 };
+const medianConvert = (run) => median(formats.map((f) => run.convert[f] ?? null));
+const medianQuery = (run, mode) => median(ops.map((o) => opTime(run, o, mode)));
+const medianSpeedup = (run, mode) => median(ops.map((o) => median(formats.map((f) => speedup(run, o, mode, f)))));
 const num = (v) => v == null ? "–" : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
 const fmtMs = (v) => v == null ? "–" : `${num(v)} ms`;
 const fmtS = (v) => v == null ? "–" : `${num(v / 1000)} s`;
@@ -180,10 +320,19 @@ const fmtSpeedup = (run, op, mode, f) => {
 };
 const color = (fmt) => FORMAT_COLORS[fmt] || "#8b5cf6";
 const day = (d) => new Date(d).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-const changeCell = (now, before) => {
-  if (now == null || !(before > 0)) return el("td", "–");
+const changeInfo = (now, before, lowerBetter) => {
+  if (now == null || !(before > 0)) return { text: "–", cls: "" };
   const pct = ((now - before) / before) * 100;
-  return el("td", `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`, pct >= 10 ? "worse" : pct <= -10 ? "better" : "");
+  const worse = lowerBetter ? pct >= 10 : pct <= -10;
+  const better = lowerBetter ? pct <= -10 : pct >= 10;
+  return { text: `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`, cls: worse ? "worse" : better ? "better" : "" };
+};
+const changeCell = (now, before) => {
+  const { text, cls } = changeInfo(now, before, true);
+  const td = el("td");
+  if (text === "–") { td.textContent = "–"; return td; }
+  td.append(el("span", text, `pill${cls ? ` ${cls}` : ""}`));
+  return td;
 };
 
 function el(tag, text, cls) {
@@ -191,6 +340,56 @@ function el(tag, text, cls) {
   if (text != null) n.textContent = text;
   if (cls) n.className = cls;
   return n;
+}
+
+function spark(canvas, values, stroke) {
+  new Chart(canvas, {
+    type: "line",
+    data: {
+      labels: values.map((_, i) => i),
+      datasets: [{ data: values, borderColor: stroke, backgroundColor: stroke, borderWidth: 1.5, pointRadius: 0, tension: 0.35, spanGaps: true }],
+    },
+    options: {
+      plugins: { legend: { display: false }, tooltip: { enabled: false } },
+      scales: { x: { display: false }, y: { display: false } },
+      elements: { line: { borderJoinStyle: "round" } },
+    },
+  });
+}
+
+function renderKpis(last, prev) {
+  const host = document.getElementById("kpis");
+  const items = [
+    { label: "Convert", value: fmtS(medianConvert(last)), series: runs.map(medianConvert), lowerBetter: true, now: medianConvert(last), before: prev && medianConvert(prev) },
+    { label: "Query ST", value: fmtMs(medianQuery(last, "ST")), series: runs.map((r) => medianQuery(r, "ST")), lowerBetter: true, now: medianQuery(last, "ST"), before: prev && medianQuery(prev, "ST") },
+    { label: "Query parallel", value: fmtMs(medianQuery(last, "par")), series: runs.map((r) => medianQuery(r, "par")), lowerBetter: true, now: medianQuery(last, "par"), before: prev && medianQuery(prev, "par") },
+    { label: "Speedup ST", value: fmtX(medianSpeedup(last, "ST")), series: runs.map((r) => medianSpeedup(r, "ST")), lowerBetter: false, now: medianSpeedup(last, "ST"), before: prev && medianSpeedup(prev, "ST") },
+    { label: "Speedup parallel", value: fmtX(medianSpeedup(last, "par")), series: runs.map((r) => medianSpeedup(r, "par")), lowerBetter: false, now: medianSpeedup(last, "par"), before: prev && medianSpeedup(prev, "par") },
+  ];
+  items.forEach((item, i) => {
+    const card = el("div", null, "kpi");
+    card.append(el("div", item.label, "label"), el("div", item.value, "value"));
+    const meta = el("div", null, "meta");
+    const { text, cls } = changeInfo(item.now, item.before, item.lowerBetter);
+    meta.append(el("span", prev ? `${text} vs previous` : "First run", `delta${cls ? ` ${cls}` : ""}`));
+    const canvas = document.createElement("canvas");
+    canvas.className = "spark";
+    canvas.setAttribute("aria-hidden", "true");
+    meta.append(canvas);
+    card.append(meta);
+    host.append(card);
+    spark(canvas, item.series, cls === "worse" ? getComputedStyle(document.documentElement).getPropertyValue("--worse").trim() : "#3b82f6");
+  });
+}
+
+function formatCell(fmt) {
+  const td = el("td");
+  const wrap = el("span", null, "fmt");
+  const swatch = el("span", null, "swatch");
+  swatch.style.background = color(fmt);
+  wrap.append(swatch, document.createTextNode(fmt));
+  td.append(wrap);
+  return td;
 }
 
 function render() {
@@ -204,21 +403,27 @@ function render() {
   Chart.defaults.borderColor = css.getPropertyValue("--line").trim();
   Chart.defaults.maintainAspectRatio = false;
   Chart.defaults.animation = false;
-  Chart.defaults.plugins.legend.labels.boxWidth = 12;
+  Chart.defaults.font.family = "Inter, ui-sans-serif, system-ui, sans-serif";
+  Chart.defaults.font.size = 11;
+  Chart.defaults.plugins.legend.labels.boxWidth = 10;
+  Chart.defaults.plugins.legend.labels.boxHeight = 10;
+  Chart.defaults.plugins.legend.position = "bottom";
 
   const last = runs[runs.length - 1], prev = runs[runs.length - 2];
   const link = el("a", last.commit.id.slice(0, 7));
   if (/^https:\/\//.test(last.commit.url || "")) link.href = last.commit.url;
   summary.append(`${runs.length} run${runs.length > 1 ? "s" : ""}. Latest: ${new Date(last.date).toLocaleString()} at `, link, last.extra ? ` · ${last.extra}` : "");
   document.getElementById("single").hidden = runs.length > 1;
+  renderKpis(last, prev);
 
   const chart = (id, cfg) => new Chart(document.getElementById(id), cfg);
   const tip = (f) => ({ callbacks: { label: (c) => `${c.dataset.label}: ${f(c.raw)}` } });
+  const axis = { grid: { color: css.getPropertyValue("--line").trim() }, border: { display: false } };
 
   chart("convert-bars", {
     type: "bar",
-    data: { labels: formats, datasets: [{ label: "Convert", data: formats.map((f) => last.convert[f] ?? null), backgroundColor: formats.map(color) }] },
-    options: { indexAxis: "y", plugins: { legend: { display: false }, tooltip: tip(fmtS) }, scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v / 1000} s` } } } },
+    data: { labels: formats, datasets: [{ label: "Convert", data: formats.map((f) => last.convert[f] ?? null), backgroundColor: formats.map(color), borderRadius: 4, barThickness: 14 }] },
+    options: { indexAxis: "y", plugins: { legend: { display: false }, tooltip: tip(fmtS) }, scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v / 1000} s` }, ...axis }, y: { grid: { display: false }, border: { display: false } } } },
   });
   const sorted = [...ops].sort((a, b) => (opTime(last, b, "par") ?? opTime(last, b, "ST") ?? 0) - (opTime(last, a, "par") ?? opTime(last, a, "ST") ?? 0));
   chart("query-bars", {
@@ -229,9 +434,10 @@ function render() {
         label: mode === "ST" ? ".tet ST" : ".tet par",
         data: sorted.map((o) => opTime(last, o, mode)),
         backgroundColor: MODE_COLORS[mode],
+        borderRadius: 3,
       })),
     },
-    options: { indexAxis: "y", plugins: { tooltip: tip(fmtMs) }, scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v} ms` } }, y: { ticks: { autoSkip: false } } } },
+    options: { indexAxis: "y", plugins: { tooltip: tip(fmtMs) }, scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v} ms` }, ...axis }, y: { ticks: { autoSkip: false }, grid: { display: false }, border: { display: false } } } },
   });
   chart("speedup-bars", {
     type: "bar",
@@ -241,6 +447,7 @@ function render() {
         label: mode === "ST" ? "ST" : "Parallel",
         data: ops.map((o) => median(formats.map((f) => speedup(last, o, mode, f)))),
         backgroundColor: MODE_COLORS[mode],
+        borderRadius: 3,
       })),
     },
     options: {
@@ -253,13 +460,13 @@ function render() {
           ...formats.map((f) => `  ${f} ${fmtSpeedup(last, op, mode, f)}`),
         ];
       } } } },
-      scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v}×` } }, y: { ticks: { autoSkip: false } } },
+      scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v}×` }, ...axis }, y: { ticks: { autoSkip: false }, grid: { display: false }, border: { display: false } } },
     },
   });
 
   const labels = runs.map((r) => [day(r.date), r.commit.id.slice(0, 7)]);
-  const line = (label, values, c) => ({ label, data: values, borderColor: c, backgroundColor: c, borderWidth: 2, pointRadius: 3, spanGaps: true });
-  const history = (id, datasets, f, axis, y = {}, detail) => chart(id, {
+  const line = (label, values, c) => ({ label, data: values, borderColor: c, backgroundColor: c, borderWidth: 2, pointRadius: 2.5, spanGaps: true, tension: 0.2 });
+  const history = (id, datasets, f, axisFmt, y = {}, detail) => chart(id, {
     type: "line",
     data: { labels, datasets },
     options: {
@@ -269,7 +476,10 @@ function render() {
         label: (c) => `${c.dataset.label}: ${detail ? detail(c) : f(c.raw)}`,
         footer: (items) => runs[items[0].dataIndex].extra,
       } } },
-      scales: { y: { beginAtZero: true, ticks: { callback: axis }, ...y } },
+      scales: {
+        x: { grid: { display: false }, border: { display: false } },
+        y: { beginAtZero: true, ticks: { callback: axisFmt }, ...axis, ...y },
+      },
     },
   });
 
@@ -307,14 +517,14 @@ function render() {
   const body = document.getElementById("rows");
   for (const f of formats) {
     const tr = el("tr");
-    tr.append(el("td", "convert"), el("td", f), el("td", fmtS(last.convert[f])), el("td", "–"), changeCell(last.convert[f], prev?.convert[f]), el("td", "–"), el("td", "–"), el("td", "–"), el("td", "–"), el("td", "–"));
+    tr.append(el("td", "convert"), formatCell(f), el("td", fmtS(last.convert[f])), el("td", "–"), changeCell(last.convert[f], prev?.convert[f]), el("td", "–"), el("td", "–"), el("td", "–"), el("td", "–"), el("td", "–"));
     body.append(tr);
   }
   for (const o of ops) for (const f of formats) {
     if (MODES.every((mode) => timeAt(last, "tet", o, mode, f) == null)) continue;
     const tr = el("tr");
     tr.append(
-      el("td", o), el("td", f),
+      el("td", o), formatCell(f),
       el("td", fmtMs(timeAt(last, "tet", o, "ST", f))),
       el("td", fmtMs(timeAt(last, "tet", o, "par", f))),
       changeCell(timeAt(last, "tet", o, "ST", f), prev && timeAt(prev, "tet", o, "ST", f)),
