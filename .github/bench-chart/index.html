@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tetration benchmarks</title>
+<link rel="icon" id="favicon" href="./icon-light.svg?v=bench-favicon" type="image/svg+xml">
 <!-- Reads data.js written by github-action-benchmark. Entry names come from fixtures/benchmark/report.py. -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -17,6 +18,7 @@
   document.documentElement.classList.toggle("dark", dark);
   document.documentElement.classList.toggle("light", stored === "light" || (stored !== "dark" && !dark));
   document.documentElement.style.colorScheme = dark ? "dark" : "light";
+  document.getElementById("favicon").href = `./icon-${dark ? "dark" : "light"}.svg?v=bench-favicon`;
 })();
 </script>
 <link rel="stylesheet" href="./chart.css?v=theme-toggle">
@@ -122,6 +124,6 @@
     </div>
   </div>
 </main>
-<script src="./chart.js?v=theme-toggle"></script>
+<script src="./chart.js?v=bench-favicon"></script>
 </body>
 </html>

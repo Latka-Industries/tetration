@@ -93,10 +93,10 @@ jobs:
         run: |
           git fetch --depth 1 origin "$GITHUB_SHA"
           mkdir -p dev/bench
-          for f in index.html chart.css chart.js; do
+          for f in index.html chart.css chart.js icon-light.svg icon-dark.svg; do
             git show "FETCH_HEAD:.github/bench-chart/$f" > "dev/bench/$f"
           done
-          git add dev/bench/index.html dev/bench/chart.css dev/bench/chart.js
+          git add dev/bench/index.html dev/bench/chart.css dev/bench/chart.js dev/bench/icon-light.svg dev/bench/icon-dark.svg
 
       # Process-start timings and single `.tet` series are not comparable to
       # four-way serve timings. Drop that history once, before the first
