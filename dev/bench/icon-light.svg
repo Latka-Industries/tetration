@@ -7,6 +7,6 @@
     <path d="M22 14V114M44 14V114M66 14V114M88 14V114M110 14V114"/>
     <path d="M14 22H114M14 44H114M14 66H114M14 88H114M14 110H114"/>
   </g>
-  <!-- Speed mark: zinc foreground so it reads on the white plate and teal cell -->
-  <path fill="#09090b" d="M72 16h28v-8l22 18-22 18v-8H72z"/>
+  <!-- Speed mark under the selected cell: teal tail spans the lattice -->
+  <path fill="#0f766e" d="M14 78h74v-8l28 16-28 16v-8H14z"/>
 </svg>
