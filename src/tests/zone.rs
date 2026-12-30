@@ -278,6 +278,42 @@ fn read_plan_carries_zone_stats_and_renamed_count() {
 }
 
 #[test]
+fn unfiltered_count_skips_zone_stats_on_the_read_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = TetPackage::create(dir.path().join("count.tet.d")).unwrap();
+    publish_f32(&pkg, 1, "s", "only", &[1.0, 4.0]);
+    let packed = pkg.packed_tet_path(1);
+    let bytes = fs::read(&packed).unwrap();
+    let path = packed.display().to_string();
+
+    let count_doc = parse_query_json(r#"{"dataset":"a","count":[]}"#).unwrap();
+    validate_query(&count_doc).unwrap();
+    let count_resp = plan_query_with_tet_mmap(&count_doc, Some(&path), &bytes, Some(0)).unwrap();
+    let count_plan = count_resp.read_plan.expect("plan");
+    assert_eq!(
+        count_resp
+            .execution
+            .as_ref()
+            .and_then(|ex| ex.operation_element_count),
+        Some(2)
+    );
+    assert!(count_plan.chunks.iter().all(|chunk| chunk.zone.is_none()));
+
+    let filtered = parse_query_json(r#"{"dataset":"a","filter":{"ge":1.0},"count":[]}"#).unwrap();
+    validate_query(&filtered).unwrap();
+    let filtered_plan = plan_query_with_tet_mmap(&filtered, Some(&path), &bytes, Some(0))
+        .unwrap()
+        .read_plan
+        .expect("plan");
+    assert!(
+        filtered_plan
+            .chunks
+            .iter()
+            .any(|chunk| chunk.zone.is_some())
+    );
+}
+
+#[test]
 fn store_publish_writes_zone_object() {
     let store = MemoryStore::new();
     let dir = tempfile::tempdir().unwrap();
