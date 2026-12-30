@@ -1079,9 +1079,9 @@ dependencies = [
 
 [[package]]
 name = "hdf5-metno-sys"
-version = "0.12.8"
+version = "0.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0248f8530bce555b592299c790fd30dca75fda79ee03770c7bbd8e474d558398"
+checksum = "567a57ee34c38263f551f2cf02b95675def6b91d0e321c5e70f8c6d5ef9cee87"
 dependencies = [
  "libc",
  "libloading 0.8.9",
@@ -2688,6 +2688,7 @@ dependencies = [
  "futures",
  "half",
  "hdf5-metno",
+ "hdf5-metno-sys",
  "indicatif",
  "libc",
  "libloading 0.9.1",
