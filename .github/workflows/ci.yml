@@ -3,7 +3,7 @@ name: CI
 # Prefer `paths` (allowlist) over `paths-ignore`: run only when build or test inputs change.
 # Docs-only / LICENSE / .gitignore PRs skip the suite. `main` has no required status checks;
 # if any are added, drop this filter so those PRs are not left waiting on a pending check.
-# Bench chart HTML is excluded explicitly; GitHub `paths` uses `!` for excludes.
+# Bench chart files are excluded explicitly; GitHub `paths` uses `!` for excludes.
 on:
   push:
     branches: [main, master]

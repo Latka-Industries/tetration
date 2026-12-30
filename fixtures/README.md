@@ -196,7 +196,7 @@ Charts: <https://latka-industries.github.io/tetration/dev/bench/>
 
 - Each successful run on `main` records convert time and, for every format and default op, single-threaded and parallel `.tet` and source timings
 - The page shows the latest run as bars and the history as lines: convert time per format, median `.tet` ST and parallel time per op, and speedup over the source format
-- Edit the page in [`.github/bench-chart/index.html`](../.github/bench-chart/index.html); the next published run copies it to `gh-pages`
+- Edit the page in [`.github/bench-chart/`](../.github/bench-chart/); the next published run copies `index.html`, `chart.css`, and `chart.js` to `gh-pages`
 - History lives in `dev/bench/data.js` on the `gh-pages` branch, which is excluded from the signed-commits ruleset
 - The first `main` publish of the four-way series drops any older process-start history, because those points are not comparable
 - Runs from other branches and local runs are not recorded; the chart only grows when someone dispatches the workflow
