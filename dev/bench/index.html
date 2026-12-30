@@ -7,7 +7,7 @@
 <!-- Reads data.js written by github-action-benchmark. Entry names come from fixtures/benchmark/report.py. -->
 <script src="./data.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-<link rel="stylesheet" href="./chart.css?v=2f9e3b6">
+<link rel="stylesheet" href="./chart.css?v=convert-table">
 </head>
 <body>
 <main>
@@ -81,7 +81,17 @@
       </section>
     </div>
 
-    <h2>All measurements</h2>
+    <h2>Convert</h2>
+    <div class="card scroll">
+      <table class="convert">
+        <thead><tr>
+          <th>File type</th><th>Time</th><th>Change</th>
+        </tr></thead>
+        <tbody id="convert-rows"></tbody>
+      </table>
+    </div>
+
+    <h2>Query measurements</h2>
     <div class="card scroll">
       <table>
         <thead><tr>
@@ -96,6 +106,6 @@
     </div>
   </div>
 </main>
-<script src="./chart.js?v=2f9e3b6"></script>
+<script src="./chart.js?v=convert-table"></script>
 </body>
 </html>

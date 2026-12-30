@@ -279,17 +279,15 @@ function render() {
     queryChart.update();
   });
 
-  const body = document.getElementById("rows");
+  const convertBody = document.getElementById("convert-rows");
   for (const f of formats) {
     const tr = el("tr");
     const time = el("td", fmtS(last.convert[f]));
-    const change = changeCell(last.convert[f], prev?.convert[f]);
-    time.colSpan = 2;
-    change.colSpan = 2;
     time.title = "tet convert --jobs 0";
-    tr.append(el("td", "convert"), formatCell(f), time, change, el("td", "–"), el("td", "–"), el("td", "–"), el("td", "–"));
-    body.append(tr);
+    tr.append(formatCell(f), time, changeCell(last.convert[f], prev?.convert[f]));
+    convertBody.append(tr);
   }
+  const body = document.getElementById("rows");
   for (const o of ops) for (const f of formats) {
     if (MODES.every((mode) => timeAt(last, "tet", o, mode, f) == null)) continue;
     const tr = el("tr");

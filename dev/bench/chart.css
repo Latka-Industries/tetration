@@ -137,7 +137,7 @@ label { font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-ite
 table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 th, td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: right; }
 th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
-td[colspan="2"] { text-align: center; }
+table.convert th:nth-child(2), table.convert td:nth-child(2) { text-align: right; }
 th {
   position: sticky;
   top: 0;
