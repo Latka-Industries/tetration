@@ -152,6 +152,22 @@ impl<'a, T: Copy + Send> DisjointBuffer<'a, T> {
             unsafe { self.ptr.add(li).write(v) };
         }
     }
+
+    /// Exclusive slice of `len` cells starting at `start`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must be the only writer of `start .. start + len` while the slice lives.
+    #[allow(clippy::mut_from_ref)]
+    pub(crate) unsafe fn slice_mut(&self, start: usize, len: usize) -> Option<&mut [T]> {
+        let end = start.checked_add(len)?;
+        if end > self.len {
+            return None;
+        }
+        // SAFETY: `start + len` is in bounds, and the caller holds exclusive write access
+        // to this range for the lifetime of the returned slice.
+        Some(unsafe { std::slice::from_raw_parts_mut(self.ptr.add(start), len) })
+    }
 }
 
 impl<T: Copy + Send> ScatterSink<T> for DisjointBuffer<'_, T> {

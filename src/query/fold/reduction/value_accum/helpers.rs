@@ -1,4 +1,6 @@
+use super::super::{ReductionKind, WelfordAccum};
 use super::ValueAccum;
+use crate::query::fold::variance_simd::{self, Lane};
 
 impl ValueAccum {
     pub(super) fn values_equal_fill(v: f64, fill: f64) -> bool {
@@ -72,12 +74,61 @@ impl ValueAccum {
         self.any_nan = self.any_nan || vals.iter().any(|&v| is_nan(v));
     }
 
-    pub(super) fn push_any_inf_slice<V>(&mut self, vals: &[V], is_infinite: impl Fn(V) -> bool)
-    where
-        V: Copy,
-    {
+    /// When `kind` is a predicate whose answer is already final, count `len` more
+    /// elements without looking at them and return true.
+    pub(crate) fn skip_if_decided(&mut self, len: usize, kind: ReductionKind) -> bool {
+        let decided = match kind {
+            ReductionKind::AnyInf => self.any_inf,
+            ReductionKind::AnyNan => self.any_nan,
+            ReductionKind::AllFinite => !self.all_finite,
+            _ => false,
+        };
+        if decided {
+            self.count += len;
+        }
+        decided
+    }
+
+    pub(super) fn push_any_inf_slice<V: Lane>(&mut self, vals: &[V]) {
         self.count += vals.len();
-        self.any_inf = self.any_inf || vals.iter().any(|&v| is_infinite(v));
+        self.any_inf = self.any_inf || variance_simd::any_inf(vals);
+    }
+
+    pub(super) fn push_nan_mean_slice<V: Lane>(&mut self, vals: &[V]) {
+        let (sum, kept) = variance_simd::nan_sum(vals);
+        self.count += vals.len();
+        self.finite_count += kept as usize;
+        self.sum += sum;
+    }
+
+    /// Two-pass centered variance per cache-sized block, merged with Chan's formula.
+    pub(super) fn push_nan_std_slice<V: Lane>(&mut self, vals: &[V]) {
+        let mut expect_nan = false;
+        for block in vals.chunks(variance_simd::LANE_BLOCK) {
+            let (sum, kept) = variance_simd::nan_sum_block(block, &mut expect_nan);
+            if kept > 0 && !sum.is_finite() && variance_simd::any_inf(block) {
+                // Any infinity makes the variance NaN.
+                self.count += block.len();
+                self.finite_count += kept as usize;
+                self.welford
+                    .merge_from(&WelfordAccum::from_parts(kept as f64, f64::NAN, f64::NAN));
+                continue;
+            }
+            if kept > 0 && !sum.is_finite() {
+                // Overflowing sum of finite values: keep the per-element result.
+                self.push_nan_std_values(block.iter().map(|&v| v.widen()));
+                continue;
+            }
+            self.count += block.len();
+            if kept > 0 {
+                self.finite_count += kept as usize;
+                let n = kept as f64;
+                let mean = sum / n;
+                let m2 = variance_simd::nan_m2(block, mean, block.len() as u64 - kept);
+                self.welford
+                    .merge_from(&WelfordAccum::from_parts(n, mean, m2));
+            }
+        }
     }
 
     pub(super) fn push_min_max_f64_slice(&mut self, vals: &[f64]) {

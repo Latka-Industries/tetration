@@ -1,6 +1,8 @@
 //! `tet query` execution.
 
+use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use tetration::catalog::TetFile;
 use tetration::query::cli::{
@@ -8,8 +10,8 @@ use tetration::query::cli::{
     format_query_stderr_hints,
 };
 use tetration::query::{
-    ExecutionDeviceHint, QueryDocument, QueryResponse, SpillPathAllowlist, plan_query_empty,
-    plan_query_with_tet_mmap_ex, validate_query,
+    ExecutionDeviceHint, QueryDocument, QueryResponse, SpillPathAllowlist, parse_query_json,
+    plan_query_empty, plan_query_with_tet_mmap_ex, validate_query,
 };
 
 use crate::util::cli_error;
@@ -24,6 +26,15 @@ pub(crate) struct QueryRunOpts {
     pub spill_allow: Vec<PathBuf>,
     pub device: Option<String>,
     pub record_history: bool,
+}
+
+/// Options for [`run_query_serve`].
+pub(crate) struct QueryServeOpts {
+    pub tet: Option<PathBuf>,
+    pub stdout: QueryOutputFormat,
+    pub preview: Option<usize>,
+    pub spill_allow: Vec<PathBuf>,
+    pub device: Option<String>,
 }
 
 /// Apply CLI `--device` over any `execution.device` in the query document.
@@ -149,6 +160,72 @@ fn query_local_tet(
         return Err(cli_error("execute requires -t / --tet"));
     }
     Ok(plan_query_empty(doc))
+}
+
+/// Keep one `.tet` open and execute one JSON query per stdin line.
+///
+/// Each stdout line is `{"elapsed_s": seconds, "response": ...}` where `seconds` covers
+/// parse, execute, and format inside this process. A failed query writes `{"error": "..."}`
+/// and the loop continues.
+pub(crate) fn run_query_serve(opts: QueryServeOpts) -> Result<(), String> {
+    if !matches!(
+        opts.stdout,
+        QueryOutputFormat::Stats | QueryOutputFormat::Json | QueryOutputFormat::Full
+    ) {
+        return Err(cli_error("--serve needs --format stats, json, or full"));
+    }
+    let tet = opts
+        .tet
+        .as_ref()
+        .ok_or_else(|| cli_error("--serve requires -t / --tet"))?;
+    if s3_package_uri(tet).is_some() {
+        return Err(cli_error("--serve supports a local .tet or package path"));
+    }
+    let resolved = resolve_tet_read_path(tet).map_err(cli_error)?;
+    let spill = SpillPathAllowlist::default_for_tet(&resolved, opts.spill_allow.iter().cloned())
+        .map_err(cli_error)?;
+    let file = TetFile::open(&resolved).map_err(cli_error)?;
+    let path_for_io = resolved.display().to_string();
+    let preview =
+        resolve_execute_preview_limit(true, opts.stdout, opts.preview).map_err(cli_error)?;
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(cli_error)?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let started = Instant::now();
+        let outcome = (|| {
+            let mut doc = parse_query_json(trimmed).map_err(cli_error)?;
+            merge_cli_device(&mut doc, opts.device.clone())?;
+            validate_query(&doc).map_err(cli_error)?;
+            let mut response = plan_query_with_tet_mmap_ex(
+                &doc,
+                Some(path_for_io.as_str()),
+                file.mmap(),
+                preview,
+                Some(&spill),
+            )
+            .map_err(cli_error)?;
+            response.tet_file = Some(tet.display().to_string());
+            let body = format_query_response(&response, opts.stdout).map_err(cli_error)?;
+            let response_json: serde_json::Value =
+                serde_json::from_str(&body).map_err(cli_error)?;
+            Ok::<_, String>(response_json)
+        })();
+        let payload = match outcome {
+            Ok(response) => serde_json::json!({
+                "elapsed_s": started.elapsed().as_secs_f64(),
+                "response": response,
+            }),
+            Err(error) => serde_json::json!({ "error": error }),
+        };
+        writeln!(stdout, "{payload}").map_err(cli_error)?;
+        stdout.flush().map_err(cli_error)?;
+    }
+    Ok(())
 }
 
 fn query_s3_package(

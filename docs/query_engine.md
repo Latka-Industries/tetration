@@ -313,7 +313,7 @@ Before decode, **`ExecutionBudget::resolve`** picks how much anonymous RAM the e
 4. Per-file TIDX **`memory_budget_percent_bps`** (**0** = engine default **25%**)
 5. **256 MiB** fallback when host RAM cannot be probed
 
-Host RAM is read best-effort via **`utils::host_memory`** (Linux `MemAvailable`, macOS free+inactive pages). Resolved budget and probe results appear on **`execution.memory_budget_bytes`**, **`execution.host_available_ram_bytes`**, **`execution.logical_selection_bytes`**, and (for **`f32`** datasets) **`execution.logical_selection_f32_bytes`** in the response.
+Host RAM is read best-effort via **`utils::host_memory`** (Linux `MemAvailable`, macOS free plus file-backed pages). Resolved budget and probe results appear on **`execution.memory_budget_bytes`**, **`execution.host_available_ram_bytes`**, **`execution.logical_selection_bytes`**, and (for **`f32`** datasets) **`execution.logical_selection_f32_bytes`** in the response.
 
 **`build_execution_preview`** then picks a **`MemoryStrategy`** (exposed as **`execution.memory_strategy`**):
 
@@ -377,7 +377,7 @@ flowchart TD
     Par -->|yes| Rayon["parallel chunk fold (Rayon)"]
     Par -->|no| Seq1["sequential chunk fold"]
     OutCore --> Dense{"full dense raw scan + contiguous payloads?"}
-    Dense -->|yes| Linear["linear_scan: 64 MiB byte stream"]
+    Dense -->|yes| Linear["linear_scan: byte stream"]
     Dense -->|no| Seq2["sequential or parallel chunks"]
     Linear --> Read{"path set and TetFile handle retained?"}
     Read -->|yes| FileRead["positional reads from that handle"]
@@ -388,11 +388,13 @@ flowchart TD
 | ------------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | **Parallel chunk fold**   | In-core, `chunk_count > 1`, not linear scan                                                               | Rayon over chunks; mmap/decode per chunk; bulk SIMD per slab when geometry allows                                           |
 | **Sequential chunk fold** | In-core single chunk, or out-of-core without linear-scan eligibility, or `execution.fold_parallel: false` | Chunks in catalog order or ascending `payload_offset` when `sequential_io`                                                  |
-| **Linear scan**           | Out-of-core + full dense unit-step selection + raw codec + adjacent payloads summing to logical size      | One contiguous byte span; 64 MiB windows; [`push_f32_le_bytes`](../src/query/fold/reduction/value_accum.rs) SIMD per window |
+| **Linear scan**           | Out-of-core + full dense unit-step selection + raw codec + adjacent payloads summing to logical size      | One contiguous byte span; 256 KiB reads from a file handle or 64 MiB windows in memory; [`push_f32_le_bytes`](../src/query/fold/reduction/value_accum.rs) SIMD per window |
 
 **Linear scan eligibility:** [`detect_contiguous_raw_span`](../src/query/fold/linear_scan.rs) requires every touched chunk to use **raw codec 0**, payloads **abutting in plan order**, and total raw bytes = logical selection size. Converted multi-chunk **`f32`** grids from `write_raw_array_file` typically satisfy this; zstd chunks or strided partial selections do not. **Window folds** never select linear scan (`allows_linear_scan = false`): there is no byte-stream scatter path, so out-of-core windows keep **parallel chunk fold** instead of falling back to single-threaded sequential scatter.
 
-**Linear scan source:** the scan never reopens `tet_path`. When the bytes are [`TetFile::mmap`](../src/catalog/session.rs), as they are for the CLI, jobs, and the C API, it streams from the handle that `TetFile` opened. Replacing the file at that path, or passing a `.tet.d` directory as `tet_path`, does not change which bytes are read. Any other slice, including one from `mmap_file_read`, is scanned in place.
+**Linear scan source:** the scan never reopens `tet_path`. When the bytes are [`TetFile::mmap`](../src/catalog/session.rs), as they are for the CLI, jobs, and the C API, it streams from the handle that `TetFile` opened. Replacing the file at that path, or passing a `.tet.d` directory as `tet_path`, does not change which bytes are read. Any other slice, including one from `mmap_file_read`, is scanned in place. `count` skips the reads and uses payload lengths.
+
+**Buffered chunk reads:** scalar folds over `TetFile::mmap` bytes also read from that handle, in 256 KiB pieces, for unfiltered raw chunks of at least 256 KiB that lie fully inside the selection. This covers parallel `f32` and `f64` folds, which split chunks into pieces of up to 8 MiB, and sequential `f32` folds. `count`, `arg_min`, `arg_max`, and all other chunks use the mapping. In both read paths, `any_inf`, `any_nan`, and `all_finite` skip the remaining reads once the answer is decided and the preview is filled.
 
 **Query hint:** `"execution": { "fold_parallel": false }` forces **sequential chunk visits** (offset order when full dense); it does **not** enable linear scan. `"fold_parallel": true` on an out-of-core linear-scan query keeps parallel chunk fold instead of linear scan.
 
@@ -745,7 +747,7 @@ Auto filename when `path` is omitted: `{stem}.{method}[.{UTC timestamp}].tet` (`
 - **Streaming ops** (`sum`, `mean`, …) — **`streaming_fold`**: scalar (empty axis list) via **`fold_read_plan_scalar_operation`**; partial axes via **`fold_read_plan_partial_operation`**. Preview is the first `n` logical values in dtype-matched preview arrays (`f32_preview`, `u8_preview`, …) when `raw_f32_preview_max > 0`.
 - **Materialize-required ops** (`median`, `quantile`, `histogram`) — **`in_memory_materialize`** when logical size ≤ budget; **`temp_spill_materialize`** when over budget (engine temp file under cache allowlist, removed after the op). Requires `--tet` (or explicit **`SpillPathAllowlist`**) so temp paths are allowed.
 - **Export spill** — **`mmap_spill`** when **`spill`** is set; `validate_query` rejects it alongside a reduction key. Preview is read from the spilled file (single full decode; dtype-native bytes).
-- **Transform** — **`transform_ram`** when logical size ≤ budget; **`transform_spill`** when over budget or `write.target = spill`; **`transform_sidecar`** when `write.target = sidecar` (draft in cache → publish `.tet` beside source). Pass-1 fold stats in `operation_*`; pass-2 output in RAM, spill path, or sidecar file (`f32`/`f64` only).
+- **Transform** — **`transform_ram`** when logical size ≤ budget; **`transform_spill`** when over budget or `write.target = spill`; **`transform_sidecar`** when `write.target = sidecar` (draft in cache → publish `.tet` beside source). Pass-1 fold stats in `operation_*`; pass-2 output in RAM, spill path, or sidecar file (`f32`/`f64` only). Pass 2 rewrites dense unit-step tiles as contiguous slices. A fully covered dense spill writes those tiles from each worker and keeps the spill file out of the page cache.
 
 Supported dtypes: wire tags in [`DATASET_DTYPE_TAG_V1`](../src/catalog/mod.rs) — see table above and [`layout_v1.md`](layout_v1.md). Tier-A/B aggregates promote integers to **`f64`** in `operation_*`. The preview cap does **not** truncate `operation_*` aggregates.
 

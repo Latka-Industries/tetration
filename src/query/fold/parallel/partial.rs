@@ -481,6 +481,46 @@ fn parallel_partial_axis_fold(
     ))
 }
 
+/// Parallel partial-axis fold that keeps one accumulator per output cell.
+pub(crate) fn fold_partial_float_accums_parallel(
+    mmap: &[u8],
+    plan: &ReadPlan,
+    kind: reduction::ReductionKind,
+    axis_labels: &[String],
+    f64_path: bool,
+    workers: Option<usize>,
+) -> Result<(Vec<reduction::ValueAccum>, u64), TetError> {
+    let layout = partial_geometry::partial_axis_layout(plan, axis_labels)?;
+    let shape = plan.logical_selection_shape.clone();
+    let dtype = if f64_path {
+        crate::utils::dtype::ElementDtype::F64
+    } else {
+        crate::utils::dtype::ElementDtype::F32
+    };
+    let visit = if f64_path {
+        PartialFoldVisit::F64
+    } else {
+        PartialFoldVisit::F32
+    };
+    let mut preview = allocate_preview(dtype, 0);
+    // SAFETY: the preview is empty, so no worker writes preview cells.
+    let shared_preview = unsafe { ParallelPreview::new(plan, &mut preview)? };
+    let ctx = PartialParallelCtx {
+        mmap,
+        plan,
+        visit,
+        kind,
+        layout: &layout,
+        shape: &shape,
+        preview: shared_preview,
+        n: plan.logical_element_count,
+    };
+    let (merged, total_bytes, saw_any) =
+        fold_partial_cells::<reduction::ValueAccum>(&ctx, workers)?;
+    shared::require_fold_input(plan.is_filtered() || saw_any)?;
+    Ok((merged, total_bytes))
+}
+
 /// Parallel partial-axis fold (`f32`).
 pub(crate) fn fold_read_plan_partial_operation_parallel(
     mmap: &[u8],

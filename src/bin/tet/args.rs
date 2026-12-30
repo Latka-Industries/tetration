@@ -103,6 +103,10 @@ pub enum Commands {
         /// Device for tier-A/B reductions: `cpu`, `auto`, `metal`, `cuda`, `cuda:N` (overrides query `execution.device`).
         #[arg(long, value_name = "DEVICE", requires = "execute")]
         device: Option<String>,
+        /// Keep the `.tet` open and run one query per stdin line. Each stdout line is
+        /// `{"elapsed_s":…,"response":…}` with the query time measured inside the process.
+        #[arg(long, requires = "execute", requires = "tet", conflicts_with = "query")]
+        serve: bool,
     },
     /// Verify a `.tet` file or `.tet.d` package (layout / protocol health).
     Verify {

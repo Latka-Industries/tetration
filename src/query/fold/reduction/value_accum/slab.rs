@@ -54,22 +54,21 @@ impl ValueAccum {
             }
             ReductionKind::AllFinite => self.push_all_finite_slice(vals, f32::is_finite),
             ReductionKind::AnyNan => self.push_any_nan_slice(vals, f32::is_nan),
-            ReductionKind::AnyInf => self.push_any_inf_slice(vals, f32::is_infinite),
+            ReductionKind::AnyInf => self.push_any_inf_slice(vals),
             ReductionKind::NanCount => {
-                self.push_match_count_slice(vals.len(), vals.iter().filter(|v| v.is_nan()).count());
+                self.push_match_count_slice(vals.len(), variance_simd::nan_count(vals));
             }
-            ReductionKind::InfCount => self.push_match_count_slice(
-                vals.len(),
-                vals.iter().filter(|v| v.is_infinite()).count(),
-            ),
+            ReductionKind::InfCount => {
+                self.push_match_count_slice(vals.len(), variance_simd::inf_count(vals))
+            }
             ReductionKind::NullCount { fill } => {
                 self.push_null_count_values(vals.len(), vals.iter().map(|&v| f64::from(v)), fill);
             }
             ReductionKind::NanMean => {
-                self.push_nan_mean_values(vals.iter().map(|&v| f64::from(v)));
+                self.push_nan_mean_slice(vals);
             }
             ReductionKind::NanStd => {
-                self.push_nan_std_values(vals.iter().map(|&v| f64::from(v)));
+                self.push_nan_std_slice(vals);
             }
             ReductionKind::ArgMin | ReductionKind::ArgMax => {
                 unreachable!("argmin/argmax use ArgIndexAccum")
@@ -125,22 +124,21 @@ impl ValueAccum {
             }
             ReductionKind::AllFinite => self.push_all_finite_slice(vals, f64::is_finite),
             ReductionKind::AnyNan => self.push_any_nan_slice(vals, f64::is_nan),
-            ReductionKind::AnyInf => self.push_any_inf_slice(vals, f64::is_infinite),
+            ReductionKind::AnyInf => self.push_any_inf_slice(vals),
             ReductionKind::NanCount => {
-                self.push_match_count_slice(vals.len(), vals.iter().filter(|v| v.is_nan()).count());
+                self.push_match_count_slice(vals.len(), variance_simd::nan_count(vals));
             }
-            ReductionKind::InfCount => self.push_match_count_slice(
-                vals.len(),
-                vals.iter().filter(|v| v.is_infinite()).count(),
-            ),
+            ReductionKind::InfCount => {
+                self.push_match_count_slice(vals.len(), variance_simd::inf_count(vals))
+            }
             ReductionKind::NullCount { fill } => {
                 self.push_null_count_values(vals.len(), vals.iter().copied(), fill);
             }
             ReductionKind::NanMean => {
-                self.push_nan_mean_values(vals.iter().copied());
+                self.push_nan_mean_slice(vals);
             }
             ReductionKind::NanStd => {
-                self.push_nan_std_values(vals.iter().copied());
+                self.push_nan_std_slice(vals);
             }
             ReductionKind::ArgMin | ReductionKind::ArgMax => {
                 unreachable!("argmin/argmax use ArgIndexAccum")

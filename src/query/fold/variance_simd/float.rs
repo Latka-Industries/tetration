@@ -1,12 +1,6 @@
-#[inline]
-pub(crate) fn scalar_f32_sum(vals: &[f32]) -> f64 {
-    let mut sum = 0.0f64;
-    for &v in vals {
-        sum += f64::from(v);
-    }
-    sum
-}
+use super::lanes;
 
+#[cfg(test)]
 #[inline]
 pub(crate) fn scalar_f32_sum_sumsq(vals: &[f32]) -> (f64, f64) {
     let mut sum = 0.0f64;
@@ -19,123 +13,16 @@ pub(crate) fn scalar_f32_sum_sumsq(vals: &[f32]) -> (f64, f64) {
     (sum, sumsq)
 }
 
-#[cfg(target_arch = "aarch64")]
-mod arch {
-    use std::arch::aarch64::{
-        vaddvq_f64, vcvt_f64_f32, vget_high_f32, vget_low_f32, vld1q_f32, vmulq_f64,
-    };
-
-    #[target_feature(enable = "neon")]
-    pub(super) unsafe fn f32_sum(vals: &[f32]) -> f64 {
-        with_sum_loop!(
-            vals,
-            lanes: 4,
-            simd: |ptr, i, sum| {
-                // SAFETY: `*i` is chunk-aligned within `vals`.
-                let v = unsafe { vld1q_f32(ptr.add(*i)) };
-                let lo = vcvt_f64_f32(vget_low_f32(v));
-                let hi = vcvt_f64_f32(vget_high_f32(v));
-                *sum += vaddvq_f64(lo) + vaddvq_f64(hi);
-                *i += 4;
-            },
-            tail_load: |p: *const f32| f64::from(*p)
-        )
-    }
-
-    #[target_feature(enable = "neon")]
-    pub(super) unsafe fn f32_sum_sumsq(vals: &[f32]) -> (f64, f64) {
-        with_sum_sumsq_loop!(
-            vals,
-            lanes: 4,
-            simd: |ptr, i, sum, sumsq| {
-                // SAFETY: `*i` is chunk-aligned within `vals`.
-                let v = unsafe { vld1q_f32(ptr.add(*i)) };
-                let lo = vcvt_f64_f32(vget_low_f32(v));
-                let hi = vcvt_f64_f32(vget_high_f32(v));
-                *sum += vaddvq_f64(lo) + vaddvq_f64(hi);
-                let sq_lo = vmulq_f64(lo, lo);
-                let sq_hi = vmulq_f64(hi, hi);
-                *sumsq += vaddvq_f64(sq_lo) + vaddvq_f64(sq_hi);
-                *i += 4;
-            },
-            tail_load: |p: *const f32| f64::from(*p)
-        )
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-mod arch {
-    use crate::query::fold::variance_simd::util::x86;
-
-    #[target_feature(enable = "sse2")]
-    pub(super) unsafe fn f32_sum_sse2(vals: &[f32]) -> f64 {
-        with_sum_loop!(
-            vals,
-            lanes: 4,
-            simd: |ptr, i, sum| {
-                // SAFETY: `*i` is chunk-aligned within `vals`.
-                unsafe { x86::accum_f32x4_sum(sum, ptr.add(*i)) };
-                *i += 4;
-            },
-            tail_load: |p: *const f32| f64::from(*p)
-        )
-    }
-
-    #[target_feature(enable = "sse2")]
-    pub(super) unsafe fn f32_sum_sumsq_sse2(vals: &[f32]) -> (f64, f64) {
-        with_sum_sumsq_loop!(
-            vals,
-            lanes: 4,
-            simd: |ptr, i, sum, sumsq| {
-                // SAFETY: `*i` is chunk-aligned within `vals`.
-                unsafe { x86::accum_f32x4(sum, sumsq, ptr.add(*i)) };
-                *i += 4;
-            },
-            tail_load: |p: *const f32| f64::from(*p)
-        )
-    }
-}
-
 /// Sum only (`f64` accumulator). Prefer this for `sum` / `mean` — do not pay for sumsq.
 #[must_use]
 pub(crate) fn f32_sum(vals: &[f32]) -> f64 {
-    if vals.is_empty() {
-        return 0.0;
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        if std::arch::is_aarch64_feature_detected!("neon") {
-            return unsafe { arch::f32_sum(vals) };
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("sse2") {
-            return unsafe { arch::f32_sum_sse2(vals) };
-        }
-    }
-    scalar_f32_sum(vals)
+    lanes::sum(vals)
 }
 
 /// Sum and sum-of-squares for population variance (`f64` accumulators).
 #[must_use]
 pub(crate) fn f32_sum_sumsq(vals: &[f32]) -> (f64, f64) {
-    if vals.is_empty() {
-        return (0.0, 0.0);
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        if std::arch::is_aarch64_feature_detected!("neon") {
-            return unsafe { arch::f32_sum_sumsq(vals) };
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("sse2") {
-            return unsafe { arch::f32_sum_sumsq_sse2(vals) };
-        }
-    }
-    scalar_f32_sum_sumsq(vals)
+    lanes::sum_sumsq(vals)
 }
 
 #[inline]
@@ -179,25 +66,28 @@ mod minmax_arch {
 
     #[target_feature(enable = "neon")]
     pub(super) unsafe fn f32_min_max(vals: &[f32]) -> (f64, f64) {
-        with_f32_min_max_loop!(
-            vals,
-            lanes: 4,
-            init: (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::NEG_INFINITY)),
-            simd: |ptr, i, min_v, max_v| {
-                // SAFETY: `*i` is chunk-aligned within `vals`.
-                let v = unsafe { vld1q_f32(ptr.add(*i)) };
+        let (groups, tail) = vals.as_chunks::<16>();
+        let mut lo = [vdupq_n_f32(f32::INFINITY); 4];
+        let mut hi = [vdupq_n_f32(f32::NEG_INFINITY); 4];
+        for g in groups {
+            for (k, quad) in g.as_chunks::<4>().0.iter().enumerate() {
+                // SAFETY: `quad` holds four readable `f32`s.
+                let v = unsafe { vld1q_f32(quad.as_ptr()) };
                 // `*nm` variants skip NaN, matching `f64::min` / `f64::max`.
-                *min_v = vminnmq_f32(*min_v, v);
-                *max_v = vmaxnmq_f32(*max_v, v);
-                *i += 4;
-            },
-            finalize: |min_vec, max_vec| -> (min_f, max_f) {
-                (
-                    unsafe { horizontal_min_f32(min_vec) },
-                    unsafe { horizontal_max_f32(max_vec) },
-                )
+                lo[k] = vminnmq_f32(lo[k], v);
+                hi[k] = vmaxnmq_f32(hi[k], v);
             }
-        )
+        }
+        let min_v = vminnmq_f32(vminnmq_f32(lo[0], lo[1]), vminnmq_f32(lo[2], lo[3]));
+        let max_v = vmaxnmq_f32(vmaxnmq_f32(hi[0], hi[1]), vmaxnmq_f32(hi[2], hi[3]));
+        // SAFETY: NEON is enabled for this function.
+        let mut min = unsafe { horizontal_min_f32(min_v) };
+        let mut max = unsafe { horizontal_max_f32(max_v) };
+        for &x in tail {
+            min = min.min(x);
+            max = max.max(x);
+        }
+        (f64::from(min), f64::from(max))
     }
 }
 
@@ -278,26 +168,16 @@ pub(crate) fn f32_min_max(vals: &[f32]) -> (f64, f64) {
 /// Sum only over an `f64` slice.
 #[must_use]
 pub(crate) fn f64_sum(vals: &[f64]) -> f64 {
-    let mut sum = 0.0f64;
-    for &v in vals {
-        sum += v;
-    }
-    sum
+    lanes::sum(vals)
 }
 
 /// Sum and sum-of-squares for population variance over an `f64` slice.
 #[must_use]
 pub(crate) fn f64_sum_sumsq(vals: &[f64]) -> (f64, f64) {
-    let mut sum = 0.0f64;
-    let mut sumsq = 0.0f64;
-    for &v in vals {
-        sum += v;
-        sumsq += v * v;
-    }
-    (sum, sumsq)
+    lanes::sum_sumsq(vals)
 }
 
-const F16_SIMD_CHUNK: usize = 8;
+const F16_SIMD_CHUNK: usize = 256;
 
 /// Sum only for `f16` slabs (via `f32` SIMD chunks). Prefer for `sum` / `mean`.
 #[must_use]

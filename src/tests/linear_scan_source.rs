@@ -102,3 +102,125 @@ fn tet_file_retains_its_handle_for_streaming() {
     drop(file);
     assert_eq!(std::sync::Arc::strong_count(&handle), 1);
 }
+
+/// Large raw chunks fold through positional reads and must match the mapped path.
+#[test]
+fn buffered_chunk_fold_matches_mapped_fold() {
+    use crate::catalog::{CHUNK_PAYLOAD_CODEC_V1, RawArrayWrite, write_raw_array_file};
+    use crate::query::decode::chunk_decode::{BufferedChunk, BufferedFold};
+    use crate::query::dispatch::scalar_fold;
+    use crate::query::fold::fold_policy::{FoldIoPolicy, IoRegime};
+    use crate::query::fold::reduction::ReductionKind as K;
+    use crate::utils::dtype::ElementDtype as D;
+
+    // 9 MiB chunks span several parallel pieces; the last chunk is a short remainder.
+    let (n, chunk) = (4_800_000_u32, 2_359_296_u64);
+    let vals: Vec<f32> = (0..n).map(|i| f32::from((i % 13) as u8)).collect();
+    for dt in [D::F32, D::F64] {
+        let raw: Vec<u8> = if dt == D::F32 {
+            vals.iter().flat_map(|v| v.to_le_bytes()).collect()
+        } else {
+            vals.iter()
+                .flat_map(|&v| f64::from(v).to_le_bytes())
+                .collect()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.tet");
+        write_raw_array_file(
+            &path,
+            &RawArrayWrite {
+                name: "a",
+                dtype: dt.wire_tag(),
+                shape: &[u64::from(n)],
+                chunk_shape: &[chunk],
+                chunk_codec: CHUNK_PAYLOAD_CODEC_V1.raw,
+                data: &raw,
+                file_execution: None,
+            },
+        )
+        .unwrap();
+        let file = TetFile::open(&path).unwrap();
+        let plain = std::fs::read(&path).unwrap();
+        let doc = parse_query_json(r#"{"dataset":"a"}"#).unwrap();
+        let plan = plan_query_with_tet_mmap(&doc, None, &plain, None)
+            .unwrap()
+            .read_plan
+            .unwrap();
+        assert!(BufferedFold::open(file.mmap(), &plan, K::Sum).is_some());
+        assert!(BufferedFold::open(&plain, &plan, K::Sum).is_none());
+        assert!(BufferedFold::open(file.mmap(), &plan, K::Count).is_none());
+        let eligible = if dt == D::F32 {
+            BufferedChunk::new::<f32>(file.mmap(), &plan, &plan.chunks[2])
+        } else {
+            BufferedChunk::new::<f64>(file.mmap(), &plan, &plan.chunks[2])
+        };
+        assert!(eligible.unwrap().is_some());
+
+        for (parallel, linear_scan) in [(false, false), (true, false), (false, true)] {
+            if dt == D::F64 && !parallel && !linear_scan {
+                continue; // Sequential `f64` folds visit elements one at a time.
+            }
+            let policy = FoldIoPolicy {
+                parallel,
+                io_regime: IoRegime::InCore,
+                sequential_io: !parallel && !linear_scan,
+                fold_workers: None,
+                linear_scan,
+            };
+            for op in [K::Sum, K::Min, K::Max, K::Count, K::NanMean, K::AnyInf] {
+                // The preview crosses a read-window boundary.
+                let run = |bytes: &[u8]| {
+                    let out = scalar_fold(bytes, &plan, 70_000, op, dt, &policy, Some(&path));
+                    format!("{:?}", out.unwrap())
+                };
+                assert!(run(file.mmap()) == run(&plain), "{dt:?} {op:?} {policy:?}");
+            }
+        }
+    }
+}
+
+/// Predicates stop reading once decided but still fill the preview and count elements.
+#[test]
+fn decided_predicates_skip_reads_and_keep_preview() {
+    use crate::query::dispatch::scalar_fold;
+    use crate::query::fold::fold_policy::{FoldIoPolicy, IoRegime};
+    use crate::query::fold::reduction::ReductionKind as K;
+    use crate::utils::dtype::ElementDtype as D;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.tet");
+    let mut vals = vec![1.5f32; 600_000];
+    vals[10] = f32::INFINITY;
+    vals[20] = f32::NAN;
+    let data = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut session = TetWriterSession::create(&path);
+    session
+        .push_dataset(TetDatasetWrite::f32_row_major("a", &[600_000], &[200_000], data).unwrap())
+        .unwrap();
+    session.commit().unwrap();
+    let file = TetFile::open(&path).unwrap();
+    let plain = std::fs::read(&path).unwrap();
+    let doc = parse_query_json(r#"{"dataset":"a"}"#).unwrap();
+    let plan = plan_query_with_tet_mmap(&doc, None, &plain, None)
+        .unwrap()
+        .read_plan
+        .unwrap();
+    for (parallel, linear_scan) in [(false, false), (true, false), (false, true)] {
+        let policy = FoldIoPolicy {
+            parallel,
+            io_regime: IoRegime::InCore,
+            sequential_io: !parallel && !linear_scan,
+            fold_workers: None,
+            linear_scan,
+        };
+        for op in [K::AnyInf, K::AnyNan, K::AllFinite, K::NanStd] {
+            for preview in [0, 300_000] {
+                let run = |bytes: &[u8]| {
+                    let out = scalar_fold(bytes, &plan, preview, op, D::F32, &policy, Some(&path));
+                    format!("{:?}", out.unwrap())
+                };
+                assert!(run(file.mmap()) == run(&plain), "{op:?} {policy:?}");
+            }
+        }
+    }
+}

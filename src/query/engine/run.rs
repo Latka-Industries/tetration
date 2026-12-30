@@ -15,12 +15,17 @@ use crate::layout::{SUPERBLOCK_FLAG_HISTORY_FOOTER, SUPERBLOCK_V1_LEN, Superbloc
 use crate::query::resolve_axes::resolve_query_document_axes;
 use crate::query::resolve_selection::resolve_query_document_selection;
 use crate::query::types::{
-    ChunkTouchPolicy, DatasetResolution, QueryDocument, QueryExecutionPreview, QueryResponse,
-    ReadPlan, TetError,
+    ChunkTouchPolicy, DatasetResolution, Operation, QueryDocument, QueryExecutionPreview,
+    QueryResponse, ReadPlan, TetError,
 };
 
 fn query_requests_spill(doc: &QueryDocument) -> bool {
     doc.requests_export_spill()
+}
+
+/// `count` with no cell-value filter. The result is the selection length.
+fn count_without_value_filter(doc: &QueryDocument) -> bool {
+    doc.filter.is_none() && matches!(&doc.operation, Some(Operation::Count { .. }))
 }
 
 use crate::query::engine::budget::ExecutionBudget;
@@ -152,11 +157,21 @@ pub fn plan_query_with_tet_mmap_ex(
     spill_allowlist: Option<&SpillPathAllowlist>,
 ) -> Result<QueryResponse, TetError> {
     // Discovery: embedded footer spills first, then generation sidecars (0.7.0).
-    let zones = match zone_maps_embedded(mmap)? {
-        Some(z) => Some(z),
-        None => zone_maps_beside(tet_path)?,
+    // Unfiltered count answers from the selection length, so skip zone and index
+    // spills. A value `filter` still loads zones for chunk pushdown.
+    let zones = if count_without_value_filter(doc) {
+        None
+    } else {
+        match zone_maps_embedded(mmap)? {
+            Some(z) => Some(z),
+            None => zone_maps_beside(tet_path)?,
+        }
     };
-    let index = secondary_index_embedded(mmap).or_else(|| secondary_index_beside(tet_path));
+    let index = if count_without_value_filter(doc) && doc.label_filter.is_none() {
+        None
+    } else {
+        secondary_index_embedded(mmap).or_else(|| secondary_index_beside(tet_path))
+    };
     plan_query_with_zones(
         doc,
         tet_path,

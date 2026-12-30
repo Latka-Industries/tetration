@@ -17,7 +17,7 @@ Glue between planning, materialization, folding, transforms, and spill export. P
 
 | Strategy                                                  | When                             |
 | --------------------------------------------------------- | -------------------------------- |
-| `streaming_fold`                                          | Tier-A/B `operation`             |
+| `streaming_fold`                                          | Tier-A/B `operation`. Unfiltered scalar `count` uses the plan length, reads payload bytes only for a preview, and skips zone-map / secondary-index loads. |
 | `in_memory_materialize` / `temp_spill_materialize`        | Tier-C ops                       |
 | `mmap_spill`                                              | Top-level `spill` export         |
 | `transform_ram` / `transform_spill` / `transform_sidecar` | `transform` with `write` routing |

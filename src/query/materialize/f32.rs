@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use crate::query::decode::chunk_decode::{fold_planned_chunk_f32, scatter_chunk_into_plan};
+use crate::query::decode::chunk_decode::{
+    BufferedChunk, BufferedFold, fold_planned_chunk_f32, scatter_chunk_into_plan,
+};
 use crate::query::{
     fold,
     types::{ReadPlan, TetError},
@@ -176,10 +178,25 @@ pub(crate) fn fold_read_plan_scalar_operation(
         _ => {
             let mut acc = fold::reduction::ValueAccum::default();
             let mut arg = fold::reduction::ArgIndexAccum::default();
+            let mut reader = BufferedFold::open(mmap, plan, kind);
             for i in chunk_order {
                 let c = &plan.chunks[i];
-                let chunk_bytes =
-                    fold_planned_chunk_f32(mmap, plan, c, kind, &mut acc, &mut arg, &mut preview)?;
+                let buffered = match reader.as_mut() {
+                    Some(r) => BufferedChunk::new::<f32>(mmap, plan, c)?.map(|b| (r, b)),
+                    None => None,
+                };
+                let chunk_bytes = match buffered {
+                    Some((r, b)) => r.fold::<f32>(b, kind, &mut acc, &mut preview[..])?,
+                    None => fold_planned_chunk_f32(
+                        mmap,
+                        plan,
+                        c,
+                        kind,
+                        &mut acc,
+                        &mut arg,
+                        &mut preview,
+                    )?,
+                };
                 total_bytes_read_from_disk = total_bytes_read_from_disk
                     .checked_add(chunk_bytes)
                     .ok_or_else(|| TetError::Validation("total bytes read overflow".into()))?;

@@ -16,6 +16,7 @@ use crate::query::fold::{
     parallel::{self, with_fold_workers},
     partial_geometry::{self, PartialAxisLayout},
     reduction::{ReductionKind, ValueAccum},
+    scalar_accum,
 };
 use crate::query::types::{
     Operation, OperationPreviewFields, PlannedChunkIo, ReadPlan, TetError, fold_keeps_element,
@@ -285,6 +286,105 @@ fn fold_stat_vec(
     Ok(cells.iter().map(|c| c.finish_f64(kind)).collect())
 }
 
+fn fold_stat_accums(
+    total_bytes: &mut u64,
+    input: &CollectStatsInput<'_>,
+    kind: ReductionKind,
+    partial: bool,
+) -> Result<Vec<ValueAccum>, TetError> {
+    if partial {
+        let (cells, bytes) = scalar_accum::fold_partial_float_accums(
+            input.mmap,
+            input.plan,
+            kind,
+            input.axes,
+            input.dtype,
+            input.policy,
+        )?;
+        accumulate_chunk_read_bytes(total_bytes, bytes)?;
+        Ok(cells)
+    } else {
+        let (acc, bytes) = scalar_accum::fold_scalar_float_accum(
+            input.mmap,
+            input.plan,
+            kind,
+            input.dtype,
+            input.policy,
+            input.tet_path,
+        )?;
+        accumulate_chunk_read_bytes(total_bytes, bytes)?;
+        Ok(vec![acc])
+    }
+}
+
+fn finish_cells(cells: &[ValueAccum], kind: ReductionKind) -> Vec<f64> {
+    cells.iter().map(|c| c.finish_f64(kind)).collect()
+}
+
+/// Re-fold finite kept cells when a paired statistic is not finite.
+fn refold_finite_pair(
+    total_bytes: &mut u64,
+    input: &CollectStatsInput<'_>,
+    kind: ReductionKind,
+    ncells: usize,
+    first: ReductionKind,
+    second: ReductionKind,
+) -> Result<(Vec<f64>, Vec<f64>), TetError> {
+    let plan = input.plan;
+    let shape = &plan.logical_selection_shape;
+    let fold_chunk = |c: &PlannedChunkIo| -> Result<(Vec<ValueAccum>, u64), TetError> {
+        let mut cells = vec![ValueAccum::default(); ncells];
+        let bytes = visit_planned_chunk_float_as_f64(input.mmap, plan, c, input.dtype, |li, v| {
+            if v.is_finite() && fold_keeps_element(plan, li, v) {
+                let cell = partial_geometry::reduced_cell_index_or_global(li, shape, input.layout)?;
+                cells[cell].push_kind(v, kind);
+            }
+            Ok(())
+        })?;
+        Ok((cells, bytes))
+    };
+    let mut cells = vec![ValueAccum::default(); ncells];
+    let mut merge = |(local, bytes): (Vec<ValueAccum>, u64)| -> Result<(), TetError> {
+        for (d, s) in cells.iter_mut().zip(&local) {
+            d.merge_from(s);
+        }
+        accumulate_chunk_read_bytes(total_bytes, bytes)
+    };
+    if parallel::use_parallel_fold(plan, input.policy) {
+        let parts = with_fold_workers(input.policy.fold_workers, || {
+            plan.chunks
+                .par_iter()
+                .map(fold_chunk)
+                .collect::<Result<Vec<_>, TetError>>()
+        })?;
+        for part in parts {
+            merge(part)?;
+        }
+    } else {
+        for c in &plan.chunks {
+            merge(fold_chunk(c)?)?;
+        }
+    }
+    Ok((finish_cells(&cells, first), finish_cells(&cells, second)))
+}
+
+fn fold_stat_pair(
+    total_bytes: &mut u64,
+    input: &CollectStatsInput<'_>,
+    fold_kind: ReductionKind,
+    first: ReductionKind,
+    second: ReductionKind,
+    partial: bool,
+) -> Result<(Vec<f64>, Vec<f64>), TetError> {
+    let cells = fold_stat_accums(total_bytes, input, fold_kind, partial)?;
+    let a = finish_cells(&cells, first);
+    let b = finish_cells(&cells, second);
+    if a.iter().chain(&b).all(|v| v.is_finite()) {
+        return Ok((a, b));
+    }
+    refold_finite_pair(total_bytes, input, fold_kind, a.len(), first, second)
+}
+
 fn collect_stats_for_method(
     input: &CollectStatsInput<'_>,
 ) -> Result<(TransformStats, OperationPreviewFields, u64), TetError> {
@@ -305,18 +405,35 @@ fn collect_stats_for_method(
     let mut total_bytes = 0u64;
 
     match method {
-        TransformMethod::Center | TransformMethod::Zscore => {
+        TransformMethod::Center => {
             stats.mean = fold_stat_vec(&mut total_bytes, input, ReductionKind::Mean, partial)?;
-            if method == TransformMethod::Zscore {
-                stats.std = fold_stat_vec(&mut total_bytes, input, ReductionKind::Std, partial)?;
-            }
+        }
+        TransformMethod::Zscore => {
+            let (mean, std) = fold_stat_pair(
+                &mut total_bytes,
+                input,
+                ReductionKind::Std,
+                ReductionKind::Mean,
+                ReductionKind::Std,
+                partial,
+            )?;
+            stats.mean = mean;
+            stats.std = std;
         }
         TransformMethod::Scale => {
             stats.std = fold_stat_vec(&mut total_bytes, input, ReductionKind::Std, partial)?;
         }
         TransformMethod::Minmax => {
-            stats.min = fold_stat_vec(&mut total_bytes, input, ReductionKind::Min, partial)?;
-            stats.max = fold_stat_vec(&mut total_bytes, input, ReductionKind::Max, partial)?;
+            let (min, max) = fold_stat_pair(
+                &mut total_bytes,
+                input,
+                ReductionKind::Min,
+                ReductionKind::Min,
+                ReductionKind::Max,
+                partial,
+            )?;
+            stats.min = min;
+            stats.max = max;
         }
         TransformMethod::L1 => {
             stats.norm_l1 = fold_stat_vec(&mut total_bytes, input, ReductionKind::NormL1, partial)?;

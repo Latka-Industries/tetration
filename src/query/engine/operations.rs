@@ -309,6 +309,56 @@ fn scalar_reduction_kind(op: &types::Operation) -> Option<fold::reduction::Reduc
         .then(|| fold::reduction::ReductionKind::from(op))
 }
 
+/// Count an unfiltered selection from the plan, reading payload bytes only for a preview.
+fn unfiltered_count_outcome(
+    mmap: &[u8],
+    plan: &types::ReadPlan,
+    max_preview: usize,
+    dtype: ElementDtype,
+) -> Result<fold::FoldPlanOutcome, types::TetError> {
+    let n = plan.logical_element_count;
+    if n == 0 {
+        return Err(types::TetError::Validation(
+            "operation requires at least one decoded value from the read plan".into(),
+        ));
+    }
+    let (bundle, bytes) = if max_preview == 0 {
+        (materialize::DecodePreviewBundle::empty(), 0)
+    } else {
+        dispatch::materialize_for_execution(mmap, plan, Some(max_preview), dtype)?
+    };
+    // Preview 0 still marks the active dtype truncated, matching the fold path.
+    let truncated = max_preview == 0 && n > max_preview;
+    let operation = types::OperationPreviewFields {
+        element_count: Some(n),
+        ..types::OperationPreviewFields::default()
+    };
+    Ok(fold::FoldPlanOutcome {
+        f32_preview: bundle.f32,
+        f64_preview: bundle.f64,
+        i32_preview: bundle.i32,
+        i64_preview: bundle.i64,
+        u8_preview: bundle.u8,
+        u16_preview: bundle.u16,
+        i16_preview: bundle.i16,
+        u32_preview: bundle.u32,
+        u64_preview: bundle.u64,
+        f16_preview: bundle.f16,
+        f32_preview_truncated: bundle.f32_truncated || (truncated && dtype == ElementDtype::F32),
+        f64_preview_truncated: bundle.f64_truncated || (truncated && dtype == ElementDtype::F64),
+        i32_preview_truncated: bundle.i32_truncated || (truncated && dtype == ElementDtype::I32),
+        i64_preview_truncated: bundle.i64_truncated || (truncated && dtype == ElementDtype::I64),
+        u8_preview_truncated: bundle.u8_truncated || (truncated && dtype == ElementDtype::U8),
+        u16_preview_truncated: bundle.u16_truncated || (truncated && dtype == ElementDtype::U16),
+        i16_preview_truncated: bundle.i16_truncated || (truncated && dtype == ElementDtype::I16),
+        u32_preview_truncated: bundle.u32_truncated || (truncated && dtype == ElementDtype::U32),
+        u64_preview_truncated: bundle.u64_truncated || (truncated && dtype == ElementDtype::U64),
+        f16_preview_truncated: bundle.f16_truncated || (truncated && dtype == ElementDtype::F16),
+        total_bytes_read_from_disk: bytes,
+        operation,
+    })
+}
+
 fn spill_requested(output: Option<&types::OutputHints>) -> Option<&str> {
     output.and_then(types::OutputHints::spill_handle)
 }
@@ -592,6 +642,21 @@ fn build_fold_operation_preview(
         return Ok(preview);
     }
     if let Some(kind) = scalar_reduction_kind(op) {
+        // Unfiltered count is the logical selection length. Payload reads are only
+        // needed when the caller asked for a preview of those cells.
+        if kind == fold::reduction::ReductionKind::Count && !plan.is_filtered() {
+            let folded = unfiltered_count_outcome(mmap, plan, max_preview, dtype)?;
+            let device_route = device::resolve_device_route(execution, plan, dtype, Some(op));
+            return Ok(fold_outcome_to_preview(FoldPreviewInput {
+                folded,
+                strategy: budget::MemoryStrategy::StreamingFold,
+                budget,
+                plan,
+                dtype,
+                fold_policy,
+                device_route,
+            }));
+        }
         let (mut folded, device_route) = try_gpu_scalar_fold_or_cpu(&GpuScalarFoldInput {
             mmap,
             plan,

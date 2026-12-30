@@ -307,10 +307,6 @@ def op_compat(format: FormatName, op: OpName) -> OpCompat:
             bench_source=False,
             note="align/group_by bench fixtures are h5-only (dual-dataset 2-D)",
         )
-    if format == "zarr":
-        notes.append(
-            "zarr: Python dir-store raw f32 chunks (still slower than h5/netcdf C libs)"
-        )
     if format == "netcdf" and op in ("std", "var", "nan_std"):
         notes.append("netcdf: population var/std ddof=0 via numpy slabs")
     if meta.is_transform:

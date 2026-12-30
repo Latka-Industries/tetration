@@ -6,6 +6,8 @@ use super::merge::{ScalarChunkWork, merge_scalar_chunks, sum_chunk_bytes};
 use super::preview::{ParallelPreview, allocate_preview};
 use super::workers::with_fold_workers;
 use crate::query::decode;
+use crate::query::decode::chunk_decode::{BufferedChunk, BufferedFold, FoldChunkElem};
+use crate::query::decode::scatter_sink::{DisjointBuffer, ScatterSink};
 use crate::query::fold::{reduction, shared};
 use crate::query::materialize::int::IntVisit;
 use crate::query::types::{ReadPlan, TetError, fold_keeps_element};
@@ -105,6 +107,50 @@ impl ScalarFoldVisit {
     }
 }
 
+/// Largest unit of parallel work, so a few big chunks still spread over every worker.
+const MAX_PIECE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Fold through positional reads when every chunk qualifies.
+fn buffered_fold<E>(
+    mmap: &[u8],
+    plan: &ReadPlan,
+    kind: reduction::ReductionKind,
+    reader: &BufferedFold,
+    preview: DisjointBuffer<'_, E>,
+    workers: Option<usize>,
+) -> Result<Option<Vec<ScalarChunkWork>>, TetError>
+where
+    E: FoldChunkElem + Send,
+    for<'a> DisjointBuffer<'a, E>: ScatterSink<E>,
+{
+    let mut pieces = Vec::with_capacity(plan.chunks.len());
+    for c in &plan.chunks {
+        let Some(chunk) = BufferedChunk::new::<E>(mmap, plan, c)? else {
+            return Ok(None);
+        };
+        pieces.extend(chunk.pieces::<E>(MAX_PIECE_BYTES));
+    }
+    with_fold_workers(workers, || {
+        pieces
+            .par_iter()
+            .with_max_len(1)
+            .map_init(
+                || reader.fork(),
+                |r, &piece| {
+                    let mut value = reduction::ValueAccum::default();
+                    let bytes = r.fold::<E>(piece, kind, &mut value, preview)?;
+                    Ok(ScalarChunkWork {
+                        bytes,
+                        value,
+                        arg: reduction::ArgIndexAccum::default(),
+                    })
+                },
+            )
+            .collect::<Result<Vec<_>, TetError>>()
+            .map(Some)
+    })
+}
+
 fn parallel_scalar_fold_chunks(
     mmap: &[u8],
     plan: &ReadPlan,
@@ -113,6 +159,20 @@ fn parallel_scalar_fold_chunks(
     preview: ParallelPreview<'_>,
     workers: Option<usize>,
 ) -> Result<Vec<ScalarChunkWork>, TetError> {
+    if let Some(reader) = BufferedFold::open(mmap, plan, kind) {
+        let parts = match visit {
+            ScalarFoldVisit::F32 => {
+                buffered_fold::<f32>(mmap, plan, kind, &reader, preview.f32_cells(), workers)?
+            }
+            ScalarFoldVisit::F64 => {
+                buffered_fold::<f64>(mmap, plan, kind, &reader, preview.f64_cells(), workers)?
+            }
+            ScalarFoldVisit::F16 | ScalarFoldVisit::Int(_) => None,
+        };
+        if let Some(parts) = parts {
+            return Ok(parts);
+        }
+    }
     with_fold_workers(workers, || {
         plan.chunks
             .par_iter()
@@ -161,6 +221,41 @@ fn fold_read_plan_scalar_parallel(
         total_bytes_read_from_disk,
         operation,
     ))
+}
+
+/// Parallel `f32`/`f64` scalar fold that keeps the merged accumulator.
+pub(crate) fn fold_scalar_float_accum_parallel(
+    mmap: &[u8],
+    plan: &ReadPlan,
+    kind: reduction::ReductionKind,
+    f64_path: bool,
+    workers: Option<usize>,
+) -> Result<(reduction::ValueAccum, u64), TetError> {
+    let dtype = if f64_path {
+        ElementDtype::F64
+    } else {
+        ElementDtype::F32
+    };
+    let visit = if f64_path {
+        ScalarFoldVisit::F64
+    } else {
+        ScalarFoldVisit::F32
+    };
+    let mut preview = allocate_preview(dtype, 0);
+    // SAFETY: the preview is empty, so no worker writes preview cells.
+    let shared_preview = unsafe { ParallelPreview::new(plan, &mut preview)? };
+    let parts = parallel_scalar_fold_chunks(mmap, plan, kind, visit, shared_preview, workers)?;
+    let total_bytes = sum_chunk_bytes(parts.iter().map(|p| p.bytes))?;
+    let mut acc = reduction::ValueAccum::default();
+    for part in &parts {
+        acc.merge_from(&part.value);
+    }
+    if acc.is_empty() && plan.cell_filter.is_none() && plan.label_eq.is_none() {
+        return Err(TetError::Validation(
+            "operation requires at least one decoded value from the read plan".into(),
+        ));
+    }
+    Ok((acc, total_bytes))
 }
 
 /// Parallel scalar fold over `f32` planned chunks.
