@@ -4,6 +4,7 @@
 [![Docs](https://img.shields.io/badge/docs-docs.tetration.sh-blue)](https://docs.tetration.sh)
 [![docs.rs](https://img.shields.io/docsrs/tetration)](https://docs.rs/tetration)
 [![CI](https://github.com/Latka-Industries/tetration/actions/workflows/ci.yml/badge.svg)](https://github.com/Latka-Industries/tetration/actions/workflows/ci.yml)
+[![Benchmarks](https://img.shields.io/badge/benchmarks-CI%20charts-blue)](https://latka-industries.github.io/tetration/dev/bench/)
 [![Rust](https://img.shields.io/badge/rustc-1.95%2B-orange.svg)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
 
@@ -19,6 +20,7 @@ HDF5-shaped persistence (many arrays in one file) with Zarr-shaped chunking (reg
 | **Crate** | [`tetration`](https://crates.io/crates/tetration) on crates.io · [docs.rs](https://docs.rs/tetration) |
 | **CLI** | `tet` — Homebrew / `cargo install tetration` |
 | **Python** | [`tet-py`](https://github.com/Latka-Industries/tet-py) · [`pip install tet-py`](https://pypi.org/project/tet-py/) |
+| **Benchmarks** | [CI charts](https://latka-industries.github.io/tetration/dev/bench/) · [how they run](fixtures/README.md#benchmarks) |
 
 ## Install
 
@@ -74,7 +76,6 @@ Prefer the site for product docs. The **normative contract** for third-party rea
 | Optional secondary indexes | — | [`docs/secondary_indexes.md`](docs/secondary_indexes.md) |
 | Embedded zone + index (0.7.0) | — | [`docs/embedded_indexes.md`](docs/embedded_indexes.md) |
 | Declared semantics + caller policy (0.5.1+) | [`/guides/semantics/`](https://docs.tetration.sh/guides/semantics/) | [`docs/semantics.md`](docs/semantics.md) · [profiles](docs/semantics_profiles.md) |
-| Benchmarks | [CI charts](https://latka-industries.github.io/tetration/dev/bench/) | [`fixtures/README.md`](fixtures/README.md#benchmarks) |
 | Changelog | — | [`CHANGELOG.md`](CHANGELOG.md) |
 
 ## Library sketch
