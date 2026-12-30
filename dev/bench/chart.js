@@ -285,7 +285,7 @@ function render() {
     const tr = el("tr");
     const time = el("td", fmtS(last.convert[f]));
     time.title = "tet convert --jobs 0";
-    tr.append(formatCell(f), time, changeCell(last.convert[f], prev?.convert[f]));
+    tr.append(el("td", f), time, changeCell(last.convert[f], prev?.convert[f]));
     convertBody.append(tr);
   }
   const body = document.getElementById("rows");

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Tetration benchmarks">
+  <title>Tetration benchmarks</title>
+  <rect width="128" height="128" rx="14" ry="14" fill="#09090b"/>
+  <rect x="44" y="44" width="22" height="22" fill="#2dd4bf"/>
+  <g stroke="#2dd4bf" stroke-width="1" fill="none" opacity="0.55">
+    <path d="M22 14V114M44 14V114M66 14V114M88 14V114M110 14V114"/>
+    <path d="M14 22H114M14 44H114M14 66H114M14 88H114M14 110H114"/>
+  </g>
+  <!-- Speed mark: near-white foreground so it reads on the dark plate and teal cell -->
+  <path fill="#fafafa" d="M72 16h28v-8l22 18-22 18v-8H72z"/>
+</svg>
