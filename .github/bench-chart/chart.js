@@ -1,5 +1,6 @@
 const FORMAT_COLORS = { h5: "#3b82f6", netcdf: "#e8833a", zarr: "#22a06b" };
-const MODE_COLORS = { ST: "#64748b", par: "#0ea5b7" };
+const cssToken = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const MODE_COLORS = { ST: cssToken("--st") || "#71717a", par: cssToken("--brand") || "#0f766e" };
 const OP_COLORS = ["#3b82f6", "#e8833a", "#22a06b", "#d6457a", "#8b5cf6", "#0ea5b7", "#b08900", "#ef4444", "#64748b", "#84a51c", "#a16207", "#c026d3"];
 const UNIT_MS = { ns: 1e-6, "µs": 1e-3, us: 1e-3, ms: 1, s: 1000 };
 const MODES = ["ST", "par"];
@@ -114,7 +115,7 @@ function renderKpis(last, prev) {
     meta.append(canvas);
     card.append(meta);
     host.append(card);
-    spark(canvas, item.series, cls === "worse" ? getComputedStyle(document.documentElement).getPropertyValue("--worse").trim() : "#3b82f6");
+    spark(canvas, item.series, cls === "worse" ? cssToken("--worse") : cssToken("--brand"));
   });
 }
 
@@ -154,7 +155,7 @@ function render() {
   Chart.defaults.borderColor = css.getPropertyValue("--line").trim();
   Chart.defaults.maintainAspectRatio = false;
   Chart.defaults.animation = false;
-  Chart.defaults.font.family = "Inter, ui-sans-serif, system-ui, sans-serif";
+  Chart.defaults.font.family = "Geist, ui-sans-serif, system-ui, sans-serif";
   Chart.defaults.font.size = 11;
   Chart.defaults.plugins.legend.display = false;
   Chart.defaults.plugins.tooltip.boxPadding = 6;
@@ -306,3 +307,4 @@ function render() {
   }
 }
 render();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => location.reload());
