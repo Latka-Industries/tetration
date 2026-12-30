@@ -282,7 +282,12 @@ function render() {
   const body = document.getElementById("rows");
   for (const f of formats) {
     const tr = el("tr");
-    tr.append(el("td", "convert"), formatCell(f), el("td", fmtS(last.convert[f])), el("td", "–"), changeCell(last.convert[f], prev?.convert[f]), el("td", "–"), el("td", "–"), el("td", "–"), el("td", "–"), el("td", "–"));
+    const time = el("td", fmtS(last.convert[f]));
+    const change = changeCell(last.convert[f], prev?.convert[f]);
+    time.colSpan = 2;
+    change.colSpan = 2;
+    time.title = "tet convert --jobs 0";
+    tr.append(el("td", "convert"), formatCell(f), time, change, el("td", "–"), el("td", "–"), el("td", "–"), el("td", "–"));
     body.append(tr);
   }
   for (const o of ops) for (const f of formats) {
