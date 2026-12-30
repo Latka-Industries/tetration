@@ -451,6 +451,7 @@ function render() {
   Chart.defaults.font.family = "Inter, ui-sans-serif, system-ui, sans-serif";
   Chart.defaults.font.size = 11;
   Chart.defaults.plugins.legend.display = false;
+  Chart.defaults.plugins.tooltip.boxPadding = 6;
 
   const last = runs[runs.length - 1], prev = runs[runs.length - 2];
   const link = el("a", last.commit.id.slice(0, 7));
