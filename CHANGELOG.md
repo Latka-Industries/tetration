@@ -17,6 +17,7 @@
 
 ### Changed
 
+- `nan_mean`, `nan_std`, `nan_count`, and `inf_count` are faster on data that contains NaN or inf. `any_inf`, `any_nan`, and `all_finite` stop reading once their answer is decided.
 - Faster CPU scalar reductions on `f32` and `f64` data. Sums, variances, `nan_mean`, `nan_std`, `any_inf`, `nan_count`, and `inf_count` use vectorized kernels, large raw chunks are read in buffered pieces, and `count` no longer reads payload bytes in out-of-core scans.
 - `all_finite`, `any_nan`, and `any_inf` windows with fewer cells than `min_count` return `null`. In Rust these reduced fields are now `Vec<Option<bool>>` (THI-928).
 - `arg_min` and `arg_max` return `null` when no cells remain or a window is below `min_count`. They returned 0. A scalar result keeps its key with a `null` value, and the Rust fields now hold `Option<u64>` values (THI-932).

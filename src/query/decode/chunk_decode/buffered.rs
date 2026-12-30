@@ -105,6 +105,10 @@ impl BufferedFold {
         let bytes = bytemuck::cast_slice_mut::<u64, u8>(&mut self.buf);
         let mut done = 0;
         while done < chunk.len {
+            let rest_shown = preview.len() > chunk.li_base + done / E::ELEM_SIZE;
+            if !rest_shown && value.skip_if_decided((chunk.len - done) / E::ELEM_SIZE, kind) {
+                break;
+            }
             let window = &mut bytes[..cap.min(chunk.len - done)];
             read_exact_at(&self.file, window, chunk.offset + done as u64)
                 .map_err(|e| TetError::Validation(format!("chunk read failed: {e}")))?;

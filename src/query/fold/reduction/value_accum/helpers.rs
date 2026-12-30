@@ -1,4 +1,4 @@
-use super::super::WelfordAccum;
+use super::super::{ReductionKind, WelfordAccum};
 use super::ValueAccum;
 use crate::query::fold::variance_simd::{self, Lane};
 
@@ -74,6 +74,21 @@ impl ValueAccum {
         self.any_nan = self.any_nan || vals.iter().any(|&v| is_nan(v));
     }
 
+    /// When `kind` is a predicate whose answer is already final, count `len` more
+    /// elements without looking at them and return true.
+    pub(crate) fn skip_if_decided(&mut self, len: usize, kind: ReductionKind) -> bool {
+        let decided = match kind {
+            ReductionKind::AnyInf => self.any_inf,
+            ReductionKind::AnyNan => self.any_nan,
+            ReductionKind::AllFinite => !self.all_finite,
+            _ => false,
+        };
+        if decided {
+            self.count += len;
+        }
+        decided
+    }
+
     pub(super) fn push_any_inf_slice<V: Lane>(&mut self, vals: &[V]) {
         self.count += vals.len();
         self.any_inf = self.any_inf || variance_simd::any_inf(vals);
@@ -88,10 +103,19 @@ impl ValueAccum {
 
     /// Two-pass centered variance per cache-sized block, merged with Chan's formula.
     pub(super) fn push_nan_std_slice<V: Lane>(&mut self, vals: &[V]) {
+        let mut expect_nan = false;
         for block in vals.chunks(variance_simd::LANE_BLOCK) {
-            let (sum, kept) = variance_simd::nan_sum(block);
+            let (sum, kept) = variance_simd::nan_sum_block(block, &mut expect_nan);
+            if kept > 0 && !sum.is_finite() && variance_simd::any_inf(block) {
+                // Any infinity makes the variance NaN.
+                self.count += block.len();
+                self.finite_count += kept as usize;
+                self.welford
+                    .merge_from(&WelfordAccum::from_parts(kept as f64, f64::NAN, f64::NAN));
+                continue;
+            }
             if kept > 0 && !sum.is_finite() {
-                // Infinite values or an overflowing sum: keep the per-element result.
+                // Overflowing sum of finite values: keep the per-element result.
                 self.push_nan_std_values(block.iter().map(|&v| v.widen()));
                 continue;
             }
@@ -100,7 +124,7 @@ impl ValueAccum {
                 self.finite_count += kept as usize;
                 let n = kept as f64;
                 let mean = sum / n;
-                let m2 = variance_simd::nan_m2(block, mean, kept < block.len() as u64);
+                let m2 = variance_simd::nan_m2(block, mean, block.len() as u64 - kept);
                 self.welford
                     .merge_from(&WelfordAccum::from_parts(n, mean, m2));
             }

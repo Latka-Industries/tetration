@@ -21,4 +21,6 @@ pub(crate) use integer::{
     scalar_u32_sum_sumsq, scalar_u64_sum_sumsq, u8_min_max, u8_sum_sumsq, u16_min_max,
     u16_sum_sumsq, u32_min_max, u32_sum_sumsq, u64_min_max, u64_sum_sumsq,
 };
-pub(crate) use lanes::{BLOCK as LANE_BLOCK, Lane, any_inf, inf_count, nan_count, nan_m2, nan_sum};
+pub(crate) use lanes::{
+    BLOCK as LANE_BLOCK, Lane, any_inf, inf_count, nan_count, nan_m2, nan_sum, nan_sum_block,
+};

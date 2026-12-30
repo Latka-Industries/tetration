@@ -272,6 +272,8 @@ fn fold_span_windows(
 /// Sequential reads from `file` — avoids cold mmap page faults.
 fn fold_span_file(
     file: &File,
+    kind: ReductionKind,
+    preview_elems: usize,
     span: ContiguousRawSpan,
     elem_size: usize,
     mut fold_window: impl FnMut(&mut ValueAccum, &[u8], usize) -> bool,
@@ -287,6 +289,11 @@ fn fold_span_file(
 
     while offset < span.len {
         let win_len = FILE_WINDOW_RAW_BYTES.min(span.len - offset);
+        if global_elems >= preview_elems
+            && acc.skip_if_decided((span.len - offset) / elem_size, kind)
+        {
+            break;
+        }
         let window = &mut buf[..win_len];
         read_exact_at(file, window, (span.start + offset) as u64)
             .map_err(|e| TetError::Validation(format!("linear scan read failed: {e}")))?;
@@ -324,15 +331,21 @@ fn require_int_preview(preview_cap: usize, saw_preview: bool) -> Result<(), TetE
 /// `tet_path` only enables streaming: the path is never reopened, since it may now name a
 /// different file or be a `.tet.d` directory.
 fn fold_span_source(
-    mmap: &[u8],
-    tet_path: Option<&Path>,
-    span: ContiguousRawSpan,
-    elem_size: usize,
+    p: &LinearFoldParams<'_>,
     mut fold_window: impl FnMut(&mut ValueAccum, &[u8], usize) -> bool,
 ) -> Result<(ValueAccum, bool), TetError> {
+    let &LinearFoldParams {
+        mmap,
+        tet_path,
+        span,
+        elem_size,
+        kind,
+        preview_cap,
+        ..
+    } = p;
     let raw = span_slice(mmap, span)?;
     if let Some(file) = tet_path.and_then(|_| mapped_file(mmap)) {
-        fold_span_file(&file, span, elem_size, &mut fold_window)
+        fold_span_file(&file, kind, preview_cap, span, elem_size, &mut fold_window)
     } else {
         fold_span_windows(raw, elem_size, fold_window)
     }
@@ -354,7 +367,7 @@ fn linear_fold_f32(
     p: &LinearFoldParams<'_>,
 ) -> Result<crate::query::fold::FoldPlanOutcome, TetError> {
     let mut preview = vec![f32::NAN; p.preview_cap];
-    let (acc, _) = fold_span_source(p.mmap, p.tet_path, p.span, p.elem_size, |acc, window, g| {
+    let (acc, _) = fold_span_source(p, |acc, window, g| {
         fold_window_f32(acc, window, p.kind, &mut preview, g)
     })?;
     require_nonempty(&acc)?;
@@ -375,7 +388,7 @@ fn linear_fold_f64(
     p: &LinearFoldParams<'_>,
 ) -> Result<crate::query::fold::FoldPlanOutcome, TetError> {
     let mut preview = vec![f64::NAN; p.preview_cap];
-    let (acc, _) = fold_span_source(p.mmap, p.tet_path, p.span, p.elem_size, |acc, window, g| {
+    let (acc, _) = fold_span_source(p, |acc, window, g| {
         fold_window_f64(acc, window, p.kind, &mut preview, g)
     })?;
     require_nonempty(&acc)?;
@@ -396,10 +409,9 @@ fn linear_fold_i32(
     p: &LinearFoldParams<'_>,
 ) -> Result<crate::query::fold::FoldPlanOutcome, TetError> {
     let mut preview = vec![0i32; p.preview_cap];
-    let (acc, saw_preview) =
-        fold_span_source(p.mmap, p.tet_path, p.span, p.elem_size, |acc, window, g| {
-            fold_window_i32(acc, window, p.kind, &mut preview, g)
-        })?;
+    let (acc, saw_preview) = fold_span_source(p, |acc, window, g| {
+        fold_window_i32(acc, window, p.kind, &mut preview, g)
+    })?;
     require_nonempty(&acc)?;
     require_int_preview(p.preview_cap, saw_preview || p.preview_cap == 0)?;
     Ok(build_fold_plan_outcome_typed(
@@ -434,10 +446,9 @@ fn linear_fold_u8(
     p: &LinearFoldParams<'_>,
 ) -> Result<crate::query::fold::FoldPlanOutcome, TetError> {
     let mut preview = vec![0u8; p.preview_cap];
-    let (acc, saw_preview) =
-        fold_span_source(p.mmap, p.tet_path, p.span, p.elem_size, |acc, window, g| {
-            fold_window_u8(acc, window, p.kind, &mut preview, g)
-        })?;
+    let (acc, saw_preview) = fold_span_source(p, |acc, window, g| {
+        fold_window_u8(acc, window, p.kind, &mut preview, g)
+    })?;
     require_nonempty(&acc)?;
     require_int_preview(p.preview_cap, saw_preview || p.preview_cap == 0)?;
     Ok(build_fold_plan_outcome_typed(
@@ -489,10 +500,9 @@ fn linear_fold_u16(
     p: &LinearFoldParams<'_>,
 ) -> Result<crate::query::fold::FoldPlanOutcome, TetError> {
     let mut preview = vec![0u16; p.preview_cap];
-    let (acc, saw_preview) =
-        fold_span_source(p.mmap, p.tet_path, p.span, p.elem_size, |acc, window, g| {
-            fold_window_u16(acc, window, p.kind, &mut preview, g)
-        })?;
+    let (acc, saw_preview) = fold_span_source(p, |acc, window, g| {
+        fold_window_u16(acc, window, p.kind, &mut preview, g)
+    })?;
     require_nonempty(&acc)?;
     require_int_preview(p.preview_cap, saw_preview || p.preview_cap == 0)?;
     Ok(build_fold_plan_outcome_typed(
@@ -512,10 +522,9 @@ fn linear_fold_i16(
     p: &LinearFoldParams<'_>,
 ) -> Result<crate::query::fold::FoldPlanOutcome, TetError> {
     let mut preview = vec![0i16; p.preview_cap];
-    let (acc, saw_preview) =
-        fold_span_source(p.mmap, p.tet_path, p.span, p.elem_size, |acc, window, g| {
-            fold_window_i16(acc, window, p.kind, &mut preview, g)
-        })?;
+    let (acc, saw_preview) = fold_span_source(p, |acc, window, g| {
+        fold_window_i16(acc, window, p.kind, &mut preview, g)
+    })?;
     require_nonempty(&acc)?;
     require_int_preview(p.preview_cap, saw_preview || p.preview_cap == 0)?;
     Ok(build_fold_plan_outcome_typed(
@@ -535,10 +544,9 @@ fn linear_fold_i64(
     p: &LinearFoldParams<'_>,
 ) -> Result<crate::query::fold::FoldPlanOutcome, TetError> {
     let mut preview = vec![0i64; p.preview_cap];
-    let (acc, saw_preview) =
-        fold_span_source(p.mmap, p.tet_path, p.span, p.elem_size, |acc, window, g| {
-            fold_window_i64(acc, window, p.kind, &mut preview, g)
-        })?;
+    let (acc, saw_preview) = fold_span_source(p, |acc, window, g| {
+        fold_window_i64(acc, window, p.kind, &mut preview, g)
+    })?;
     require_nonempty(&acc)?;
     require_int_preview(p.preview_cap, saw_preview || p.preview_cap == 0)?;
     Ok(build_fold_plan_outcome_typed(
@@ -677,10 +685,9 @@ fn linear_fold_u32(
     p: &LinearFoldParams<'_>,
 ) -> Result<crate::query::fold::FoldPlanOutcome, TetError> {
     let mut preview = vec![0u32; p.preview_cap];
-    let (acc, saw_preview) =
-        fold_span_source(p.mmap, p.tet_path, p.span, p.elem_size, |acc, window, g| {
-            fold_window_u32(acc, window, p.kind, &mut preview, g)
-        })?;
+    let (acc, saw_preview) = fold_span_source(p, |acc, window, g| {
+        fold_window_u32(acc, window, p.kind, &mut preview, g)
+    })?;
     require_nonempty(&acc)?;
     require_int_preview(p.preview_cap, saw_preview || p.preview_cap == 0)?;
     Ok(build_fold_plan_outcome_typed(
@@ -731,10 +738,9 @@ fn linear_fold_u64(
     p: &LinearFoldParams<'_>,
 ) -> Result<crate::query::fold::FoldPlanOutcome, TetError> {
     let mut preview = vec![0u64; p.preview_cap];
-    let (acc, saw_preview) =
-        fold_span_source(p.mmap, p.tet_path, p.span, p.elem_size, |acc, window, g| {
-            fold_window_u64(acc, window, p.kind, &mut preview, g)
-        })?;
+    let (acc, saw_preview) = fold_span_source(p, |acc, window, g| {
+        fold_window_u64(acc, window, p.kind, &mut preview, g)
+    })?;
     require_nonempty(&acc)?;
     require_int_preview(p.preview_cap, saw_preview || p.preview_cap == 0)?;
     Ok(build_fold_plan_outcome_typed(
@@ -785,7 +791,7 @@ fn linear_fold_f16(
     p: &LinearFoldParams<'_>,
 ) -> Result<crate::query::fold::FoldPlanOutcome, TetError> {
     let mut preview = vec![half::f16::NAN; p.preview_cap];
-    let (acc, _) = fold_span_source(p.mmap, p.tet_path, p.span, p.elem_size, |acc, window, g| {
+    let (acc, _) = fold_span_source(p, |acc, window, g| {
         fold_window_f16(acc, window, p.kind, &mut preview, g)
     })?;
     require_nonempty(&acc)?;

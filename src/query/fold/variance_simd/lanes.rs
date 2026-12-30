@@ -9,6 +9,7 @@ pub(crate) const BLOCK: usize = 2048;
 /// Float element promoted to `f64` for accumulation.
 pub(crate) trait Lane: Copy {
     fn widen(self) -> f64;
+    fn nan(self) -> bool;
     fn infinite(self) -> bool;
 }
 
@@ -16,6 +17,10 @@ impl Lane for f32 {
     #[inline(always)]
     fn widen(self) -> f64 {
         f64::from(self)
+    }
+    #[inline(always)]
+    fn nan(self) -> bool {
+        self.is_nan()
     }
     #[inline(always)]
     fn infinite(self) -> bool {
@@ -27,6 +32,10 @@ impl Lane for f64 {
     #[inline(always)]
     fn widen(self) -> f64 {
         self
+    }
+    #[inline(always)]
+    fn nan(self) -> bool {
+        self.is_nan()
     }
     #[inline(always)]
     fn infinite(self) -> bool {
@@ -66,46 +75,65 @@ pub(crate) fn sum_sumsq<T: Lane>(vals: &[T]) -> (f64, f64) {
     })
 }
 
+/// Masked loops run faster with fewer lanes, and test for NaN before widening.
+const MASKED_LANES: usize = 8;
+
 /// Sum and count of the non-NaN values.
 pub(crate) fn nan_sum<T: Lane>(vals: &[T]) -> (f64, u64) {
-    let mut s = 0.0;
-    let mut skipped = 0u64;
+    let (mut s, mut kept, mut expect_nan) = (0.0, 0, false);
     for block in vals.chunks(BLOCK) {
-        let nans = block
-            .iter()
-            .map(|&v| u32::from(v.widen().is_nan()))
-            .sum::<u32>();
-        if nans == 0 {
-            s += sum(block);
-            continue;
-        }
-        skipped += u64::from(nans);
-        s += masked(block, |x| x);
+        let (bs, bk) = nan_sum_block(block, &mut expect_nan);
+        s += bs;
+        kept += bk;
     }
-    (s, vals.len() as u64 - skipped)
+    (s, kept)
 }
 
-/// Sum of `f(x)` over the non-NaN values.
-fn masked<T: Lane>(vals: &[T], f: impl Fn(f64) -> f64) -> f64 {
-    let term = |v: T| {
-        let x = v.widen();
-        if x.is_nan() { 0.0 } else { f(x) }
-    };
-    let (groups, tail) = vals.as_chunks::<LANES>();
-    let mut acc = [0.0f64; LANES];
+/// [`nan_sum`] over at most [`BLOCK`] values. `expect_nan` carries over between blocks:
+/// the cheap probe for clean data is skipped while recent blocks held NaNs.
+pub(crate) fn nan_sum_block<T: Lane>(block: &[T], expect_nan: &mut bool) -> (f64, u64) {
+    debug_assert!(block.len() <= BLOCK);
+    if !*expect_nan && !block.iter().fold(false, |any, &v| any | v.nan()) {
+        return (sum(block), block.len() as u64);
+    }
+    let (groups, tail) = block.as_chunks::<MASKED_LANES>();
+    let mut acc = [0.0f64; MASKED_LANES];
+    let mut nans = [0u32; MASKED_LANES];
     for g in groups {
-        for (a, &v) in acc.iter_mut().zip(g) {
-            *a += term(v);
+        for ((a, n), &v) in acc.iter_mut().zip(&mut nans).zip(g) {
+            *n += u32::from(v.nan());
+            *a += if v.nan() { 0.0 } else { v.widen() };
         }
     }
-    tail.iter().fold(total(acc), |s, &v| s + term(v))
+    let mut s = total(acc);
+    let mut skipped = u64::from(nans.iter().sum::<u32>());
+    for &v in tail {
+        if v.nan() {
+            skipped += 1;
+        } else {
+            s += v.widen();
+        }
+    }
+    *expect_nan = skipped > 0;
+    (s, block.len() as u64 - skipped)
 }
 
 /// Sum of squared deviations of the non-NaN values from `mean`.
-/// `has_nan` must be true when any value is NaN.
-pub(crate) fn nan_m2<T: Lane>(vals: &[T], mean: f64, has_nan: bool) -> f64 {
-    if has_nan {
-        return masked(vals, |x| (x - mean) * (x - mean));
+/// `nans` is the number of NaN values in `vals`.
+pub(crate) fn nan_m2<T: Lane>(vals: &[T], mean: f64, nans: u64) -> f64 {
+    if nans > 0 {
+        let term = |v: T| {
+            let d = v.widen() - mean;
+            if v.nan() { 0.0 } else { d * d }
+        };
+        let (groups, tail) = vals.as_chunks::<MASKED_LANES>();
+        let mut acc = [0.0f64; MASKED_LANES];
+        for g in groups {
+            for (a, &v) in acc.iter_mut().zip(g) {
+                *a += term(v);
+            }
+        }
+        return tail.iter().fold(total(acc), |s, &v| s + term(v));
     }
     let (groups, tail) = vals.as_chunks::<LANES>();
     let mut acc = [0.0f64; LANES];
@@ -129,7 +157,7 @@ pub(crate) fn any_inf<T: Lane>(vals: &[T]) -> bool {
 
 /// Number of NaN values.
 pub(crate) fn nan_count<T: Lane>(vals: &[T]) -> usize {
-    count_where(vals, |v| v.widen().is_nan())
+    count_where(vals, |v| v.nan())
 }
 
 /// Number of ±inf values.
@@ -137,14 +165,10 @@ pub(crate) fn inf_count<T: Lane>(vals: &[T]) -> usize {
     count_where(vals, |v| v.infinite())
 }
 
-/// A cheap presence scan skips clean blocks; the rest use vectorizable `u32` counters.
+/// `u32` counters per block vectorize better than `Iterator::count`.
 #[inline(always)]
 fn count_where<T: Lane>(vals: &[T], hit: impl Fn(T) -> bool) -> usize {
-    let mut total = 0;
-    for b in vals.chunks(BLOCK) {
-        if b.iter().fold(false, |any, &v| any | hit(v)) {
-            total += b.iter().map(|&v| u32::from(hit(v))).sum::<u32>() as usize;
-        }
-    }
-    total
+    vals.chunks(BLOCK)
+        .map(|b| b.iter().fold(0u32, |n, &v| n + u32::from(hit(v))) as usize)
+        .sum()
 }

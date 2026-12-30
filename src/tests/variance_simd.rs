@@ -119,7 +119,7 @@ fn lane_kernels_handle_tails_and_special_values() {
         assert_eq!(nan_sum(&clean), (want, len as u64));
         assert!(!any_inf(&clean));
         let m2: f64 = wide.iter().map(|x| (x - 2.0) * (x - 2.0)).sum();
-        assert_eq!(nan_m2(&clean, 2.0, false), m2);
+        assert_eq!(nan_m2(&clean, 2.0, 0), m2);
 
         let holed: Vec<f32> = clean
             .iter()
@@ -136,7 +136,7 @@ fn lane_kernels_handle_tails_and_special_values() {
             (kept.iter().sum::<f64>(), kept.len() as u64)
         );
         let m2: f64 = kept.iter().map(|x| (x - 2.0) * (x - 2.0)).sum();
-        assert_eq!(nan_m2(&holed, 2.0, true), m2);
+        assert_eq!(nan_m2(&holed, 2.0, (len - kept.len()) as u64), m2);
         assert_eq!(f32_min_max(&holed), scalar_f32_min_max(&holed));
         assert!(!any_inf(&holed));
         assert_eq!(nan_count(&holed), len - kept.len());
@@ -186,4 +186,38 @@ fn nan_std_slab_matches_per_element_welford() {
             );
         }
     }
+}
+
+#[test]
+fn nan_kernels_handle_mixed_clean_and_holed_blocks() {
+    use crate::query::fold::reduction::{ReductionKind as K, ValueAccum};
+    use crate::query::fold::variance_simd::{nan_m2, nan_sum};
+
+    let vals: Vec<f64> = (0..10_000)
+        .map(|i| {
+            if (2048..6000).contains(&i) && i % 3 == 0 {
+                f64::NAN
+            } else {
+                f64::from(i % 9)
+            }
+        })
+        .collect();
+    let kept: Vec<f64> = vals.iter().copied().filter(|v| !v.is_nan()).collect();
+    let nans = (vals.len() - kept.len()) as u64;
+    assert_eq!(
+        nan_sum(&vals),
+        (kept.iter().sum::<f64>(), kept.len() as u64)
+    );
+    let m2: f64 = kept.iter().map(|x| (x - 3.0) * (x - 3.0)).sum();
+    assert_eq!(nan_m2(&vals, 3.0, nans), m2);
+
+    // Finite values whose sum overflows keep the per-element result.
+    let huge = [f64::MAX, f64::MAX, f64::NAN];
+    let mut slow = ValueAccum::default();
+    for v in huge {
+        slow.push_kind(v, K::NanStd);
+    }
+    let mut fast = ValueAccum::default();
+    fast.push_f64_le_bytes(bytemuck::cast_slice(&huge), K::NanStd);
+    assert_eq!(slow.finish_f64(K::NanStd), fast.finish_f64(K::NanStd));
 }

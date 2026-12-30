@@ -178,3 +178,49 @@ fn buffered_chunk_fold_matches_mapped_fold() {
         }
     }
 }
+
+/// Predicates stop reading once decided but still fill the preview and count elements.
+#[test]
+fn decided_predicates_skip_reads_and_keep_preview() {
+    use crate::query::dispatch::scalar_fold;
+    use crate::query::fold::fold_policy::{FoldIoPolicy, IoRegime};
+    use crate::query::fold::reduction::ReductionKind as K;
+    use crate::utils::dtype::ElementDtype as D;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.tet");
+    let mut vals = vec![1.5f32; 600_000];
+    vals[10] = f32::INFINITY;
+    vals[20] = f32::NAN;
+    let data = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut session = TetWriterSession::create(&path);
+    session
+        .push_dataset(TetDatasetWrite::f32_row_major("a", &[600_000], &[200_000], data).unwrap())
+        .unwrap();
+    session.commit().unwrap();
+    let file = TetFile::open(&path).unwrap();
+    let plain = std::fs::read(&path).unwrap();
+    let doc = parse_query_json(r#"{"dataset":"a"}"#).unwrap();
+    let plan = plan_query_with_tet_mmap(&doc, None, &plain, None)
+        .unwrap()
+        .read_plan
+        .unwrap();
+    for (parallel, linear_scan) in [(false, false), (true, false), (false, true)] {
+        let policy = FoldIoPolicy {
+            parallel,
+            io_regime: IoRegime::InCore,
+            sequential_io: !parallel && !linear_scan,
+            fold_workers: None,
+            linear_scan,
+        };
+        for op in [K::AnyInf, K::AnyNan, K::AllFinite, K::NanStd] {
+            for preview in [0, 300_000] {
+                let run = |bytes: &[u8]| {
+                    let out = scalar_fold(bytes, &plan, preview, op, D::F32, &policy, Some(&path));
+                    format!("{:?}", out.unwrap())
+                };
+                assert!(run(file.mmap()) == run(&plain), "{op:?} {policy:?}");
+            }
+        }
+    }
+}

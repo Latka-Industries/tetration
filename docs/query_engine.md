@@ -394,7 +394,7 @@ flowchart TD
 
 **Linear scan source:** the scan never reopens `tet_path`. When the bytes are [`TetFile::mmap`](../src/catalog/session.rs), as they are for the CLI, jobs, and the C API, it streams from the handle that `TetFile` opened. Replacing the file at that path, or passing a `.tet.d` directory as `tet_path`, does not change which bytes are read. Any other slice, including one from `mmap_file_read`, is scanned in place. `count` skips the reads and uses payload lengths.
 
-**Buffered chunk reads:** scalar folds over `TetFile::mmap` bytes also read from that handle, in 256 KiB pieces, for unfiltered raw chunks of at least 256 KiB that lie fully inside the selection. This covers parallel `f32` and `f64` folds, which split chunks into pieces of up to 8 MiB, and sequential `f32` folds. `count`, `arg_min`, `arg_max`, and all other chunks use the mapping.
+**Buffered chunk reads:** scalar folds over `TetFile::mmap` bytes also read from that handle, in 256 KiB pieces, for unfiltered raw chunks of at least 256 KiB that lie fully inside the selection. This covers parallel `f32` and `f64` folds, which split chunks into pieces of up to 8 MiB, and sequential `f32` folds. `count`, `arg_min`, `arg_max`, and all other chunks use the mapping. In both read paths, `any_inf`, `any_nan`, and `all_finite` skip the remaining reads once the answer is decided and the preview is filled.
 
 **Query hint:** `"execution": { "fold_parallel": false }` forces **sequential chunk visits** (offset order when full dense); it does **not** enable linear scan. `"fold_parallel": true` on an out-of-core linear-scan query keeps parallel chunk fold instead of linear scan.
 
