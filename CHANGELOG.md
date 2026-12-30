@@ -20,6 +20,7 @@
 
 - `bench-large` times `.tet` queries through `tet query --serve`, so the reported time excludes process start.
 - Transform pass 2 writes dense tiles as contiguous slices. A fully covered dense spill streams those tiles to the file instead of mapping the whole output, and each worker writes its own slice.
+- `minmax` and `zscore` collect their paired pass-1 statistics in one scan.
 - The benchmark `transform_l2` peer accumulates squares in `f64`.
 - `nan_mean`, `nan_std`, `nan_count`, and `inf_count` are faster on data that contains NaN or inf. `any_inf`, `any_nan`, and `all_finite` stop reading once their answer is decided.
 - Faster CPU scalar reductions on `f32` and `f64` data. Sums, variances, `nan_mean`, `nan_std`, `any_inf`, `nan_count`, and `inf_count` use vectorized kernels, large raw chunks are read in buffered pieces, and `count` no longer reads payload bytes in out-of-core scans.

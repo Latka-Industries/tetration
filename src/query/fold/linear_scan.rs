@@ -562,6 +562,46 @@ fn linear_fold_i64(
     ))
 }
 
+/// Contiguous `f32`/`f64` linear scan that keeps the accumulator.
+///
+/// Transform pass 1 finishes more than one statistic from a single scan.
+pub(crate) fn fold_float_linear_accum(
+    mmap: &[u8],
+    plan: &ReadPlan,
+    kind: ReductionKind,
+    dtype: ElementDtype,
+    tet_path: Option<&Path>,
+) -> Result<(ValueAccum, u64), TetError> {
+    if !matches!(dtype, ElementDtype::F32 | ElementDtype::F64) {
+        return Err(TetError::Validation(
+            "transform linear scan requires f32 or f64".into(),
+        ));
+    }
+    let elem_size = dtype.elem_size();
+    let span = detect_contiguous_raw_span(plan, elem_size).ok_or_else(|| {
+        TetError::Validation("linear scan requires contiguous raw payload span".into())
+    })?;
+    let p = LinearFoldParams {
+        mmap,
+        tet_path,
+        span,
+        elem_size,
+        kind,
+        max_preview: 0,
+        preview_cap: 0,
+        n: plan.logical_element_count,
+        total_bytes: u64::try_from(span.len).unwrap_or(u64::MAX),
+    };
+    let mut preview_f32: [f32; 0] = [];
+    let mut preview_f64: [f64; 0] = [];
+    let (acc, _) = fold_span_source(&p, |acc, window, g| match dtype {
+        ElementDtype::F32 => fold_window_f32(acc, window, kind, &mut preview_f32, g),
+        _ => fold_window_f64(acc, window, kind, &mut preview_f64, g),
+    })?;
+    require_nonempty(&acc)?;
+    Ok((acc, p.total_bytes))
+}
+
 pub(crate) fn fold_read_plan_scalar_linear(
     mmap: &[u8],
     plan: &ReadPlan,

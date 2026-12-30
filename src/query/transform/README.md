@@ -37,7 +37,7 @@ Pass 1: fold/stats over logical selection
 Pass 2: decode chunks → apply f(element, stats) → preview, spill path, or sidecar .tet
 ```
 
-Pass 2 runs multi-chunk plans in parallel and rejects plans whose chunks overlap. Dense unit-step tiles are rewritten as contiguous slices. When every chunk is such a tile and the tiles cover the selection, each worker writes its slice straight to the spill file and the spill descriptor bypasses the file cache.
+Pass 1 collects minmax min and max, and zscore mean and std, in one scan. Pass 2 runs multi-chunk plans in parallel and rejects plans whose chunks overlap. Dense unit-step tiles are rewritten as contiguous slices. When every chunk is such a tile and the tiles cover the selection, each worker writes its slice straight to the spill file and the spill descriptor bypasses the file cache.
 
 Division by zero or invalid `sqrt` shift yields **NaN** and records a warning in the execution preview.
 

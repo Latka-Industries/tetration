@@ -10,6 +10,7 @@ pub mod parallel;
 pub mod partial;
 pub mod partial_geometry;
 pub mod reduction;
+pub(crate) mod scalar_accum;
 pub mod shared;
 pub(crate) mod variance_simd;
 pub(crate) mod window;

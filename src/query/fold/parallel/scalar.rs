@@ -223,6 +223,41 @@ fn fold_read_plan_scalar_parallel(
     ))
 }
 
+/// Parallel `f32`/`f64` scalar fold that keeps the merged accumulator.
+pub(crate) fn fold_scalar_float_accum_parallel(
+    mmap: &[u8],
+    plan: &ReadPlan,
+    kind: reduction::ReductionKind,
+    f64_path: bool,
+    workers: Option<usize>,
+) -> Result<(reduction::ValueAccum, u64), TetError> {
+    let dtype = if f64_path {
+        ElementDtype::F64
+    } else {
+        ElementDtype::F32
+    };
+    let visit = if f64_path {
+        ScalarFoldVisit::F64
+    } else {
+        ScalarFoldVisit::F32
+    };
+    let mut preview = allocate_preview(dtype, 0);
+    // SAFETY: the preview is empty, so no worker writes preview cells.
+    let shared_preview = unsafe { ParallelPreview::new(plan, &mut preview)? };
+    let parts = parallel_scalar_fold_chunks(mmap, plan, kind, visit, shared_preview, workers)?;
+    let total_bytes = sum_chunk_bytes(parts.iter().map(|p| p.bytes))?;
+    let mut acc = reduction::ValueAccum::default();
+    for part in &parts {
+        acc.merge_from(&part.value);
+    }
+    if acc.is_empty() && plan.cell_filter.is_none() && plan.label_eq.is_none() {
+        return Err(TetError::Validation(
+            "operation requires at least one decoded value from the read plan".into(),
+        ));
+    }
+    Ok((acc, total_bytes))
+}
+
 /// Parallel scalar fold over `f32` planned chunks.
 pub(crate) fn fold_read_plan_scalar_operation_parallel(
     mmap: &[u8],
