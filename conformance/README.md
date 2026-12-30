@@ -26,7 +26,7 @@ Top-level object:
 | Field | Type | Meaning |
 | ----- | ---- | ------- |
 | `pack_version` | `1` | This schema |
-| `spec_milestone` | string | e.g. `"0.5.3"` |
+| `spec_milestone` | string | e.g. `"0.7.0"` |
 | `accept` | array | Cases that must succeed |
 | `reject_verify` | array | `.tet` files that must fail `verify` |
 | `reject_query` | array | Query docs that must fail parse/validate |

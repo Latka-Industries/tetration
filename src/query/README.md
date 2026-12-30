@@ -8,7 +8,7 @@ Full wire spec: [`docs/query_engine.md`](../../docs/query_engine.md).
 
 ```text
 QueryDocument (JSON/TOML)
-    → validate (document.rs, document_wire.rs, document_toml.rs)
+    → validate (document.rs, document_wire/, document_toml.rs)
     → resolve dataset + axes (resolve_selection.rs, resolve_axes.rs)
     → ReadPlan (plan/)
     → execute (engine/) or plan-only
@@ -36,13 +36,13 @@ QueryDocument (JSON/TOML)
 
 Re-exported from [`prelude`](../lib.rs).
 
-## Top-level files (not directories)
+## Top-level files and `document_wire/`
 
 | File                   | Role                                                           |
 | ---------------------- | -------------------------------------------------------------- |
 | `document.rs`          | JSON parse, `QueryLimits`, `detect_query_input_format`         |
 | `document_toml.rs`     | TOML parse (same `QueryDocument`)                              |
-| `document_wire.rs`     | Serde wire shapes for flat query keys (`mean`, `transform`, …) |
+| `document_wire/`       | Serde wire shapes for flat query keys (`mean`, `transform`, …) |
 | `execute.rs`           | `ExecuteQueryOptions`, thin wrapper over engine                |
 | `embed_materialize.rs` | Dense tensor export for embedders (no preview cap)             |
 | `dispatch.rs`          | Dtype-specific dispatch: materialize vs fold vs spill          |
@@ -50,6 +50,8 @@ Re-exported from [`prelude`](../lib.rs).
 | `resolve_selection.rs` | Index/coord-label selection → logical ranges; label count must match the axis |
 | `align.rs`             | Axis alignment checks using the same coord lookup              |
 | `resolve_axes.rs`      | Named axis slices                                              |
+| `label_group.rs`       | Label `group_by` remap when coordinate labels repeat           |
+| `dtype_from_wire.rs`   | Catalog wire dtype tags → `ElementDtype` with query errors     |
 
 ## Submodules
 
@@ -70,7 +72,8 @@ Re-exported from [`prelude`](../lib.rs).
 
 - `tet query -t file.tet` → plan only
 - `tet query -t file.tet -x` → `execute_query_json`
-- `--format quiet|stats|table|plan` → `cli/output/`
+- `tet query -t file.tet -x --serve` → keep the file open; one query per stdin line
+- `--format quiet|stats|table|table-verbose|plan` → `cli/output/`
 
 ## Security note
 

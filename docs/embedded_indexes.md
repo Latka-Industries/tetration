@@ -105,7 +105,7 @@ Staging / shard writers still do **not** update indexes; seal (or convert/commit
 
 ### Rebuilding zones from older streaming writes
 
-Through **0.8.3**, `TetWriterSession::commit_with_fill` in create mode built zone maps without the dataset fill value. In those files, `is_null` and `ne` filters can skip chunks that hold fill cells. This covers both streaming and in-memory datasets written by that call.
+Through **0.8.3**, `TetWriterSession::commit_with_fill` in create mode built zone maps without the dataset fill value. **0.9.0** counts fill cells as nulls in those zone maps. In those files, `is_null` and `ne` filters can skip chunks that hold fill cells. This covers both streaming and in-memory datasets written by that call.
 
 Zone maps do not record which fill they were built with. A chunk whose fill cells sit between its minimum and maximum looks the same either way, so queries cannot reliably detect an affected file without rereading it. Rebuild the zones of any such file that declares a fill value:
 

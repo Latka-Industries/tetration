@@ -11,6 +11,7 @@ Internal utilities used across `layout`, `catalog`, `query`, and `convert`. Only
 | `le_pod.rs`      | mixed         | `f32_le`, `f64_le`, … — decode POD slices from chunk bytes                       |
 | `fs_device.rs`   | **pub**       | Volume and file identity, `publish_file`, and staged rename output for spill/sidecar |
 | `host_memory.rs` | **pub**       | Host RAM capacity probes for materialize budget                                  |
+| `zarr_dtype.rs`  | crate-private | Zarr v2 / v3 dtype names shared by convert and export                            |
 
 ## `ElementDtype`
 

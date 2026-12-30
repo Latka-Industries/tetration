@@ -20,9 +20,10 @@ Mutates files based on [`verify`](../verify/README.md) recommendations. **Verify
 
 ## Supported repair codes (v1)
 
-| Code             | Action                                   |
-| ---------------- | ---------------------------------------- |
-| `footer_invalid` | Remove or rewrite invalid history footer |
+| Code                 | Action                                              |
+| -------------------- | --------------------------------------------------- |
+| `footer_invalid`     | Remove or rewrite invalid history footer            |
+| `quarantine_publish` | Move a stale `publishing/<G>/` lock out of the way  |
 
 Other findings suggest re-convert or manual rewrite.
 

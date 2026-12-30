@@ -9,6 +9,7 @@ Formatting helpers for the **`tet`** binary (`query`, `info`, `qhist` output). N
 | `info.rs`    | `tet info` — dataset table, JSON, quiet summary              |
 | `history.rs` | `tet qhist` — platform query history (`query_history.jsonl`) |
 | `text.rs`    | Shared ASCII helpers                                         |
+| `pretty.rs`  | Re-export of crate pretty-print helpers                      |
 | `output/`    | Query response formatters (see below)                        |
 
 ## `output/` formatters
@@ -17,7 +18,7 @@ Formatting helpers for the **`tet`** binary (`query`, `info`, `qhist` output). N
 | --------------- | -------------------------------------------- |
 | `quiet.rs`      | `quiet` / `-q` — one-line stdout             |
 | `stats.rs`      | `stats` — slim JSON aggregates               |
-| `table.rs`      | `table` — ASCII tables + slice grid          |
+| `table.rs`      | `table` / `table-verbose` — ASCII tables + slice grid |
 | `plan.rs`       | `plan` — catalog + read_plan only            |
 | `format_num.rs` | Number formatting for tables                 |
 | `hints.rs`      | stderr hints (spill paths, warnings)         |
@@ -37,3 +38,4 @@ Stored outside the `.tet` file:
 
 - Binary wiring: [`bin/tet/query.rs`](../../bin/tet/query.rs), `info.rs`, `qhist.rs`
 - Core execution unchanged — CLI calls `execute_query_json` when `-x` is set
+- `tet query --serve` reuses the open file and writes one JSON line per query, including in-process `elapsed_s`

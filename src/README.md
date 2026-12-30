@@ -14,6 +14,7 @@ The **tetration** library and **`tet`** CLI live here. Public embedder API is re
 | [`verify/`](verify/README.md)   | Read-only file health checks                             | `tet verify`             |
 | [`repair/`](repair/README.md)   | In-place fixes from verify recommendations               | `tet repair`             |
 | [`ffi/`](ffi/README.md)         | Optional C ABI (`tetration-ffi` feature)                 | —                        |
+| [`job/`](job/README.md)         | Job-file sequencer (`tetration::job`)                    | `tet run`                |
 | [`utils/`](utils/README.md)     | Wire dtypes, endian helpers, host RAM probes             | —                        |
 | [`bin/`](bin/README.md)         | `tet` binary entrypoint and subcommands                  | all `tet *`              |
 | [`tests/`](tests/README.md)     | Integration tests (not public API)                       | —                        |
@@ -45,6 +46,7 @@ Foreign file ──convert──► .tet file ◄──mmap── TetFile / veri
 - On-disk bytes: [`docs/layout_v1.md`](../docs/layout_v1.md)
 - Query wire + execution: [`docs/query_engine.md`](../docs/query_engine.md)
 - `tet` CLI: [`docs/cli.md`](../docs/cli.md)
+- Job files: [`docs/job.md`](../docs/job.md)
 - C ABI: [`docs/ffi.md`](../docs/ffi.md)
 - User docs: [docs.tetration.sh](https://docs.tetration.sh)
 - Published Rust API: [docs.rs/tetration](https://docs.rs/tetration)

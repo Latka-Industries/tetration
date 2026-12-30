@@ -13,6 +13,7 @@ Chunk-local and merged **scalar reductions** (mean, sum, min, max, variance, nan
 | `partial_geometry.rs` | Geometry for partial-axis fold layouts                    |
 | `reduction/`          | `ReductionKind`, Welford variance, scalar accumulators    |
 | `shared.rs`           | `FoldPlanOutcome` and shared helpers                      |
+| `scalar_accum.rs`     | Float scalar and partial folds that keep `ValueAccum` cells; transform pass 1 finishes paired stats from one walk |
 | `variance_simd/`      | SIMD fast paths for float/integer variance                |
 | `window.rs`           | Windowed folds; injects pad slots and applies `min_count` |
 | `window_geometry.rs`  | Window spans, pad sides, and in-window arg indices        |
@@ -38,6 +39,7 @@ Chunk-local and merged **scalar reductions** (mean, sum, min, max, variance, nan
 | `merge.rs`   | Combine partials (associative reductions) |
 | `scalar.rs`  | Parallel scalar fold driver               |
 | `preview.rs` | Shared preview buffer for chunk workers   |
+| `window.rs`  | Parallel windowed fold                    |
 
 `parallel/partial.rs` folds chunks in batches of a few chunks per worker. Each chunk stores accumulators only for the output cells it reaches, and batches merge into one output array in plan order. Label `group_by` chunks store a full array, so batches shrink to keep that state near 64 MiB.
 

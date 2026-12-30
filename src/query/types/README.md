@@ -12,6 +12,7 @@ Serde models for the **flat** query document and execution response. No I/O here
 | `response.rs`         | `QueryResponse`, `QueryExecutionPreview`, `DatasetResolution`             |
 | `error.rs`            | `TetError`                                                                |
 | `transform_method.rs` | `TransformMethod` enum (`zscore`, `minmax`, `softmax`, …)                 |
+| `cell_filter.rs`      | Execute-path cell predicate for tier-A/B folds                            |
 
 ## `QueryDocument` shape
 
