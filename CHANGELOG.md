@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Bench chart page edits publish to GitHub Pages on `main` without rerunning Bench smoke.
+
 ## [0.9.0] - 2026-12-30
 
 ### Added

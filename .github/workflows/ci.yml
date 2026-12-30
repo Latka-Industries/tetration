@@ -1,8 +1,9 @@
 name: CI
 
 # Prefer `paths` (allowlist) over `paths-ignore`: run only when build or test inputs change.
-# Docs-only / LICENSE / .gitignore PRs skip the suite. `main` has no required status checks;
-# if any are added, drop this filter so those PRs are not left waiting on a pending check.
+# Docs-only / LICENSE / .gitignore / `.github/bench-chart/**` PRs skip the suite.
+# `main` has no required status checks; if any are added, drop this filter so those PRs
+# are not left waiting on a pending check.
 on:
   push:
     branches: [main, master]
