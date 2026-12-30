@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import math
 import shutil
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from benchmark.case import BenchCase
-from benchmark.constants import FormatName, OpName, is_align_group_op, op_compat, op_meta
+from benchmark.constants import FormatName, OpName, DEFAULT_OPS, is_align_group_op, op_compat, op_meta
+from benchmark.inject import Injection, inject_case
 from benchmark.log import format_elapsed, log
-from benchmark.source import reduce_source_op
+from benchmark.source import parallel_source, reduce_source_op
 from benchmark.spec import verify_case
 from benchmark.tet import (
     run_convert,
@@ -84,10 +86,33 @@ def values_match(op: OpName, source: float, tet: float) -> bool:
     return abs(source - tet) <= tol * scale if relative else abs(source - tet) <= tol
 
 
+def _injected_match(op: OpName, a: float, b: float, *, exact: bool) -> bool:
+    """Compare values from injected data. `exact=False` treats every non-finite pair as
+    equal, because `.tet` reports NaN and ±inf alike as null."""
+    if math.isfinite(a) or math.isfinite(b):
+        return math.isfinite(a) and math.isfinite(b) and values_match(op, a, b)
+    return not exact or a == b or (math.isnan(a) and math.isnan(b))
+
+
+def _check_modes(op: OpName, result: "OpResult", side: str, st, par, injected=False) -> None:
+    if st is None or par is None:
+        return
+    ok = (
+        _injected_match(op, st, par, exact=side == "source")
+        if injected
+        else values_match(op, st, par)
+    )
+    if not ok:
+        result.mismatch = True
+        log(f"warning: {op} {side} ST vs parallel value mismatch (|Δ|={abs(st - par):.6g})")
+
+
 @dataclass
 class OpResult:
     op: OpName
     source_s: float | None = None
+    source_s_par: float | None = None
+    source_workers: int | None = None
     source_value: float | None = None
     tet_s: float | None = None
     tet_value: float | None = None
@@ -108,6 +133,7 @@ class BenchRow:
     convert_s: float
     chunks: int | None
     ops: dict[OpName, OpResult] = field(default_factory=dict)
+    injection: dict | None = None
 
 
 def _align_group_case(tier: AlignGroupTier) -> BenchCase:
@@ -242,6 +268,21 @@ def _bench_align_group(
     return convert_s, chunks
 
 
+def _inject(case: BenchCase, injection: Injection | None) -> tuple[BenchCase, dict | None]:
+    if not injection:
+        return case, None
+    nans, infs = inject_case(case, injection)
+    log(f"{case.format}/{case.tier}: injected {nans} NaN and {infs} ±inf (seed {injection.seed})")
+    info = {
+        "nan_frac": injection.nan_frac,
+        "inf_frac": injection.inf_frac,
+        "seed": injection.seed,
+        "nan_count": nans,
+        "inf_count": infs,
+    }
+    return replace(case, injected=True), info
+
+
 def bench_case(
     tet: Path,
     case: BenchCase,
@@ -250,7 +291,10 @@ def bench_case(
     ops: tuple[OpName, ...],
     skip_ops: bool,
     tet_device: str | None = None,
+    four_way: bool = True,
+    injection: Injection | None = None,
 ) -> BenchRow:
+    injected: dict | None = None
     plain = tuple(op for op in ops if not is_align_group_op(op))
     rich = tuple(op for op in ops if is_align_group_op(op))
     op_results: dict[OpName, OpResult] = {}
@@ -261,12 +305,13 @@ def bench_case(
         log(f"=== {case.format} / {case.tier} (~{case.logical_gib} GiB) ops skipped ===")
         if plain or not rich:
             generate_for_bench(case.gen_target, case)
+            case, injected = _inject(case, injection)
             log(f"convert → {case.tet_out.name} (jobs={jobs})")
             convert_s = run_convert(tet, case.src, case.tet_out, jobs)
             log(f"convert done in {format_elapsed(convert_s)}")
             delete_path_logged(case.src, "delete source")
             delete_path_logged(case.tet_out, "delete .tet")
-        return BenchRow(case=case, convert_s=convert_s, chunks=None, ops={})
+        return BenchRow(case=case, convert_s=convert_s, chunks=None, ops={}, injection=injected)
 
     if plain:
         log(f"=== {case.format} / {case.tier} (~{case.logical_gib} GiB) ops={','.join(plain)} ===")
@@ -276,21 +321,38 @@ def bench_case(
             log(f"{case.format}/{case.tier}: workload verified against benchmark/spec.json")
         except Exception as exc:  # noqa: BLE001
             log(f"warning: {case.format}/{case.tier} spec verify failed — {exc}")
+        case, injected = _inject(case, injection)
+        expected = {
+            op: injection.expected(op, case.logical_bytes // 4) if injection else None
+            for op in plain
+        }
 
+        split = {op for op in plain if four_way and op in DEFAULT_OPS}
         # Source peers need the native file; time them before convert deletes it.
-        for op in plain:
-            compat = op_compat(case.format, op)
-            result = OpResult(op=op, skip_source=not compat.bench_source, note=compat.note)
-            if compat.bench_source:
-                try:
-                    result.source_s, result.source_value = reduce_source_op(case, op)
-                except Exception as exc:  # noqa: BLE001
-                    result.skip_source = True
-                    result.note = f"source skipped: {exc}"
-                    log(f"warning: {case.format}/{case.tier} {op} source skipped — {exc}")
-            else:
-                log(f"{case.format}/{case.tier} {op}: source n/a — {compat.note}")
-            op_results[op] = result
+        with parallel_source(case, enabled=bool(split)) as pool:
+            for op in plain:
+                compat = op_compat(case.format, op)
+                result = OpResult(op=op, skip_source=not compat.bench_source, note=compat.note)
+                if expected[op] is not None:
+                    result.note = f"injected workload; expect {int(expected[op])}"
+                if compat.bench_source:
+                    try:
+                        result.source_s, result.source_value = reduce_source_op(case, op)
+                    except Exception as exc:  # noqa: BLE001
+                        result.skip_source = True
+                        result.note = f"source skipped: {exc}"
+                        log(f"warning: {case.format}/{case.tier} {op} source skipped — {exc}")
+                else:
+                    log(f"{case.format}/{case.tier} {op}: source n/a — {compat.note}")
+                if pool is not None and op in split and result.source_s is not None:
+                    try:
+                        result.source_s_par, par_value = pool.reduce(op)
+                        result.source_workers = pool.workers
+                        _check_modes(op, result, "source", result.source_value, par_value, case.injected)
+                    except Exception as exc:  # noqa: BLE001
+                        result.note = f"parallel source failed: {exc}"
+                        log(f"warning: {case.format}/{case.tier} {op} parallel source failed — {exc}")
+                op_results[op] = result
 
         log(f"convert → {case.tet_out.name} (jobs={jobs})")
         convert_s = run_convert(tet, case.src, case.tet_out, jobs)
@@ -300,7 +362,25 @@ def bench_case(
         for op in plain:
             result = op_results[op]
             try:
-                timing = run_tet_op(tet, case.tet_out, case, op, device=tet_device)
+                if op in split:
+                    # One parallel warm pass pages the data in for both modes.
+                    run_tet_op(
+                        tet, case.tet_out, case, op,
+                        device=tet_device, fold_parallel=True, warm_passes=0,
+                    )
+                    st = run_tet_op(
+                        tet, case.tet_out, case, op,
+                        device=tet_device, fold_parallel=False, warm_passes=0,
+                    )
+                    timing = run_tet_op(
+                        tet, case.tet_out, case, op,
+                        device=tet_device, fold_parallel=True, warm_passes=0,
+                    )
+                    result.tet_s_st = st.seconds
+                    result.tet_s_par = timing.seconds
+                    _check_modes(op, result, ".tet", st.value, timing.value, case.injected)
+                else:
+                    timing = run_tet_op(tet, case.tet_out, case, op, device=tet_device)
                 result.tet_s = timing.seconds
                 result.tet_value = timing.value
                 result.tet_device = timing.device
@@ -312,7 +392,17 @@ def bench_case(
                 result.note = (result.note or "") + f"; tet failed: {exc}"
                 log(f"warning: {case.format}/{case.tier} {op} .tet failed — {exc}")
                 continue
-            if (
+            if case.injected:
+                want = expected[op]
+                src, got = result.source_value, result.tet_value
+                if (
+                    got is None
+                    or (src is not None and not _injected_match(op, src, got, exact=False))
+                    or (want is not None and (got != want or src != want))
+                ):
+                    result.mismatch = True
+                    log(f"warning: {op} mismatch source={src} .tet={got} expected={want}")
+            elif (
                 result.source_value is not None
                 and result.tet_value is not None
                 and not values_match(op, result.source_value, result.tet_value)
@@ -346,4 +436,6 @@ def bench_case(
                 report_case = _align_group_case(case.tier)  # type: ignore[arg-type]
             chunks = chunks or rich_chunks
 
-    return BenchRow(case=report_case, convert_s=convert_s, chunks=chunks, ops=op_results)
+    return BenchRow(
+        case=report_case, convert_s=convert_s, chunks=chunks, ops=op_results, injection=injected
+    )

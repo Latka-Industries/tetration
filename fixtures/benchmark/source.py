@@ -1,7 +1,7 @@
 """Native source peers for benchmark comparisons.
 
-Scalar/QC ops stream 16 MiB slabs into running stats. Window ops fold NumPy slabs
-to match tetration bins/rolling wire. Transform ops run a fair two-pass+write peer
+Scalar/QC ops stream 64 MiB slabs and compute only the requested op. Window ops fold
+NumPy slabs to match tetration bins/rolling wire. Transform ops run a two-pass+write peer
 (pass-1 stats, then apply + spill f32 LE) so source times include the same I/O class
 as `.tet` `write: switch`.
 """
@@ -9,100 +9,40 @@ as `.tet` `write: switch`.
 from __future__ import annotations
 
 import math
+import multiprocessing
 import os
 import tempfile
-from dataclasses import dataclass
+import warnings
+from collections.abc import Iterable, Iterator
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 
 import numpy as np
 from generate.constants import CHUNK_ELEMS
-from generate.util import iter_slabs
 
 from benchmark.case import BenchCase
 from benchmark.constants import OpName, op_meta
 from benchmark.log import time_warm_logged
+from benchmark.system import _effective_worker_count
+from generate.util import iter_slabs
+
+_SLAB_MIB = CHUNK_ELEMS * 4 // (1024 * 1024)
+# Worker ranges start on this boundary so the small tier can still use every core.
+_SPLIT_ELEMS = 1024 * 1024
+
+Partial = tuple[float, ...]
 
 
-@dataclass
-class RunningStats:
-    count: int = 0
-    sum: float = 0.0
-    min: float = math.inf
-    max: float = -math.inf
-    m2: float = 0.0
-    any_inf: bool = False
-    inf_count: int = 0
-    nan_count: int = 0
-
-    def push_slab(self, arr: np.ndarray) -> None:
-        flat = np.asarray(arr, dtype=np.float64).ravel()
-        n = int(flat.size)
-        if n == 0:
-            return
-        if np.isinf(flat).any():
-            self.any_inf = True
-            self.inf_count += int(np.isinf(flat).sum())
-        if np.isnan(flat).any():
-            self.nan_count += int(np.isnan(flat).sum())
-
-        finite = flat[np.isfinite(flat)]
-        n_fin = int(finite.size)
-        if n_fin == 0:
-            return
-
-        slab_sum = float(finite.sum())
-        slab_mean = slab_sum / n_fin
-        slab_m2 = float(((finite - slab_mean) ** 2).sum())
-        slab_min = float(finite.min())
-        slab_max = float(finite.max())
-
-        if self.count == 0:
-            self.count = n_fin
-            self.sum = slab_sum
-            self.min = slab_min
-            self.max = slab_max
-            self.m2 = slab_m2
-            return
-
-        n_a = self.count
-        n_b = n_fin
-        total = n_a + n_b
-        mean_a = self.sum / n_a
-        delta = slab_mean - mean_a
-        self.m2 += slab_m2 + delta * delta * n_a * n_b / total
-        self.count = total
-        self.sum += slab_sum
-        self.min = min(self.min, slab_min)
-        self.max = max(self.max, slab_max)
-
-    def finish_scalar(self, op: OpName) -> float:
-        if self.count == 0:
-            raise ValueError("empty selection")
-        match op:
-            case "mean" | "nan_mean":
-                return self.sum / self.count
-            case "sum":
-                return self.sum
-            case "min":
-                return self.min
-            case "max":
-                return self.max
-            case "count":
-                return float(self.count)
-            case "var":
-                return self.m2 / self.count if self.count else 0.0
-            case "std" | "nan_std":
-                return math.sqrt(self.m2 / self.count) if self.count else 0.0
-            case "any_inf":
-                return 1.0 if self.any_inf else 0.0
-            case "inf_count":
-                return float(self.inf_count)
-            case "nan_count":
-                return float(self.nan_count)
-        raise ValueError(op)
+def _range_slabs(length: int, span: tuple[int, int] | None, slab: int = CHUNK_ELEMS):
+    lo, hi = span if span is not None else (0, length)
+    for start, end in iter_slabs(hi - lo, slab):
+        yield lo + start, lo + end
 
 
-def _iter_source_slabs(case: BenchCase):
-    slab_mib = CHUNK_ELEMS // (1024 * 1024)
+def _iter_source_slabs(
+    case: BenchCase, span: tuple[int, int] | None = None
+) -> tuple[Iterator[np.ndarray], str]:
+    """Stream the native `data` array (or one range of it) in its stored dtype."""
 
     def run_h5():
         import h5py
@@ -110,17 +50,18 @@ def _iter_source_slabs(case: BenchCase):
         with h5py.File(case.src, "r") as f:
             d = f["data"]
             length = int(d.shape[0])
-            for start, end in iter_slabs(length):
-                yield np.asarray(d[start:end], dtype=np.float64)
+            for start, end in _range_slabs(length, span):
+                yield d[start:end]
 
     def run_netcdf():
         import netCDF4 as nc
 
         with nc.Dataset(case.src, "r") as ds:
             var = ds.variables["data"]
+            var.set_auto_mask(False)
             length = int(var.shape[0])
-            for start, end in iter_slabs(length):
-                yield np.asarray(var[start:end], dtype=np.float64)
+            for start, end in _range_slabs(length, span):
+                yield np.asarray(var[start:end])
 
     def run_zarr():
         import zarr
@@ -129,26 +70,214 @@ def _iter_source_slabs(case: BenchCase):
         arr = root["data"]
         length = int(arr.shape[0])
         chunk_elems = int(arr.chunks[0])
-        for start in range(0, length, chunk_elems):
-            end = min(start + chunk_elems, length)
-            yield np.asarray(arr[start:end], dtype=np.float64)
+        for start, end in _range_slabs(length, span, chunk_elems):
+            yield np.asarray(arr[start:end])
 
     match case.format:
         case "h5":
-            return run_h5(), f"source ({slab_mib} MiB slabs, h5py)"
+            return run_h5(), f"source ({_SLAB_MIB} MiB slabs, h5py)"
         case "netcdf":
-            return run_netcdf(), f"source ({slab_mib} MiB slabs, netCDF4)"
+            return run_netcdf(), f"source ({_SLAB_MIB} MiB slabs, netCDF4)"
         case "zarr":
-            chunk_mib = CHUNK_ELEMS * 4 // (1024 * 1024)
-            return run_zarr(), f"source ({chunk_mib} MiB zarr chunks, raw)"
+            return run_zarr(), f"source ({_SLAB_MIB} MiB zarr chunks, raw)"
 
 
-def _fold_source(case: BenchCase) -> RunningStats:
-    slabs, _ = _iter_source_slabs(case)
-    stats = RunningStats()
+def _drop_nan(slabs: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
     for slab in slabs:
-        stats.push_slab(slab)
-    return stats
+        mask = np.isnan(slab)
+        yield slab[~mask] if mask.any() else slab
+
+
+def _extreme(case: BenchCase, slab: np.ndarray, op: str) -> float:
+    """Slab min or max. Injected runs skip NaN, as `.tet` does."""
+    if case.injected:
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return float(np.nanmin(slab) if op == "min" else np.nanmax(slab))
+    return float(slab.min() if op == "min" else slab.max())
+
+
+def _merge_extreme(values: Iterable[float], op: str) -> float:
+    pick = min if op == "min" else max
+    return pick((v for v in values if not math.isnan(v)), default=math.nan)
+
+
+def _count_sum(slabs: Iterable[np.ndarray]) -> tuple[int, float]:
+    count, total = 0, 0.0
+    for slab in slabs:
+        count += int(slab.size)
+        total += float(slab.sum(dtype=np.float64))
+    return count, total
+
+
+def _mean_var(slabs: Iterable[np.ndarray]) -> tuple[float, float]:
+    """Population mean and variance, merged across slabs (Chan)."""
+    count, mean, m2 = 0, 0.0, 0.0
+    for slab in slabs:
+        n = int(slab.size)
+        if n == 0:
+            continue
+        slab_mean = float(slab.mean(dtype=np.float64))
+        slab_m2 = float(slab.var(dtype=np.float64)) * n
+        total = count + n
+        delta = slab_mean - mean
+        m2 += slab_m2 + delta * delta * count * n / total
+        mean += delta * n / total
+        count = total
+    if count == 0:
+        raise ValueError("empty selection")
+    return mean, m2 / count
+
+
+def _min_max(slabs: Iterable[np.ndarray]) -> tuple[float, float]:
+    lo, hi = math.inf, -math.inf
+    for slab in slabs:
+        lo = min(lo, float(slab.min()))
+        hi = max(hi, float(slab.max()))
+    return lo, hi
+
+
+def _reduce_scalar(case: BenchCase, op: OpName) -> float:
+    """Compute one scalar/QC op, doing only the work that op needs."""
+    if op == "count":
+        return float(_source_length(case))
+
+    slabs, _ = _iter_source_slabs(case)
+    if op in ("nan_mean", "nan_std"):
+        slabs = _drop_nan(slabs)
+
+    match op:
+        case "sum" | "mean" | "nan_mean":
+            count, total = _count_sum(slabs)
+            if count == 0:
+                raise ValueError("empty selection")
+            return total if op == "sum" else total / count
+        case "min":
+            return _merge_extreme((_extreme(case, s, "min") for s in slabs), "min")
+        case "max":
+            return _merge_extreme((_extreme(case, s, "max") for s in slabs), "max")
+        case "var":
+            return _mean_var(slabs)[1]
+        case "std" | "nan_std":
+            return math.sqrt(_mean_var(slabs)[1])
+        case "any_inf":
+            return 1.0 if any(np.isinf(slab).any() for slab in slabs) else 0.0
+        case "inf_count":
+            return float(sum(int(np.count_nonzero(np.isinf(slab))) for slab in slabs))
+        case "nan_count":
+            return float(sum(int(np.count_nonzero(np.isnan(slab))) for slab in slabs))
+    raise ValueError(op)
+
+
+def _scalar_partial(args: tuple[BenchCase, OpName, tuple[int, int]]) -> Partial:
+    """Reduce one range inside a worker process."""
+    case, op, span = args
+    if case.injected:
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return _partial(case, op, span)
+    return _partial(case, op, span)
+
+
+def _partial(case: BenchCase, op: OpName, span: tuple[int, int]) -> Partial:
+    slabs, _ = _iter_source_slabs(case, span)
+    if op in ("nan_mean", "nan_std"):
+        slabs = _drop_nan(slabs)
+    match op:
+        case "sum" | "mean" | "nan_mean":
+            return _count_sum(slabs)
+        case "min":
+            return (_merge_extreme((_extreme(case, s, "min") for s in slabs), "min"),)
+        case "max":
+            return (_merge_extreme((_extreme(case, s, "max") for s in slabs), "max"),)
+        case "var" | "std" | "nan_std":
+            count = 0
+
+            def counted() -> Iterator[np.ndarray]:
+                nonlocal count
+                for slab in slabs:
+                    count += int(slab.size)
+                    yield slab
+
+            try:
+                mean, var = _mean_var(counted())
+            except ValueError:
+                if count:
+                    raise
+                return (0, 0.0, 0.0)
+            return (count, mean, var)
+        case "any_inf":
+            return (1.0 if any(np.isinf(slab).any() for slab in slabs) else 0.0,)
+        case "inf_count":
+            return (float(sum(int(np.count_nonzero(np.isinf(slab))) for slab in slabs)),)
+        case "nan_count":
+            return (float(sum(int(np.count_nonzero(np.isnan(slab))) for slab in slabs)),)
+    raise ValueError(op)
+
+
+def _merge_partials(op: OpName, parts: list[Partial]) -> float:
+    match op:
+        case "min" | "max":
+            return _merge_extreme((p[0] for p in parts), op)
+        case "any_inf":
+            return max(p[0] for p in parts)
+        case "inf_count" | "nan_count":
+            return sum(p[0] for p in parts)
+    count = sum(p[0] for p in parts)
+    if count == 0:
+        raise ValueError("empty selection")
+    if op == "sum":
+        return sum(p[1] for p in parts)
+    if op in ("mean", "nan_mean"):
+        return sum(p[1] for p in parts) / count
+    mean = sum(n * m for n, m, _ in parts) / count
+    var = sum(n * (v + (m - mean) ** 2) for n, m, v in parts) / count
+    return var if op == "var" else math.sqrt(var)
+
+
+def _import_readers() -> None:
+    import h5py  # noqa: F401
+    import netCDF4  # noqa: F401
+    import zarr  # noqa: F401
+
+
+class ParallelSource:
+    """Process pool that splits a scalar/QC op across ranges of the source array.
+
+    Processes are used because HDF5 serializes reads from threads. The pool stays
+    warm across ops, so worker start-up is not timed.
+    """
+
+    def __init__(self, case: BenchCase, pool: ProcessPoolExecutor, workers: int) -> None:
+        self.case = case
+        self.pool = pool
+        self.workers = workers
+
+    def _compute(self, op: OpName) -> float:
+        length = _source_length(self.case)
+        if op == "count":
+            return float(length)
+        blocks = math.ceil(length / _SPLIT_ELEMS)
+        n = min(self.workers, blocks)
+        edges = [min(length, blocks * i // n * _SPLIT_ELEMS) for i in range(n + 1)]
+        tasks = [(self.case, op, (edges[i], edges[i + 1])) for i in range(n)]
+        return _merge_partials(op, list(self.pool.map(_scalar_partial, tasks)))
+
+    def reduce(self, op: OpName) -> tuple[float, float]:
+        return time_warm_logged(
+            f"source {op} parallel ({self.workers} processes)", lambda: self._compute(op)
+        )
+
+
+@contextmanager
+def parallel_source(case: BenchCase, enabled: bool = True) -> Iterator[ParallelSource | None]:
+    if not enabled:
+        yield None
+        return
+    workers = _effective_worker_count()
+    ctx = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(workers, mp_context=ctx, initializer=_import_readers) as pool:
+        yield ParallelSource(case, pool, workers)
 
 
 def reduce_source_op(case: BenchCase, op: OpName) -> tuple[float, float]:
@@ -198,7 +327,11 @@ def reduce_source_op(case: BenchCase, op: OpName) -> tuple[float, float]:
         )
 
     def compute_scalar() -> float:
-        return _fold_source(case).finish_scalar(op)
+        if not case.injected:
+            return _reduce_scalar(case, op)
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return _reduce_scalar(case, op)
 
     return time_warm_logged(f"source {op} ({slab_label})", compute_scalar)
 
@@ -382,10 +515,13 @@ def _transform_two_pass(case: BenchCase, method: str) -> float:
         pass1 = _l2_norm(case)
         apply = lambda x, n2=pass1: x / n2 if n2 != 0.0 else np.nan
     elif method in ("zscore", "center", "minmax", "scale", "log1p", "sqrt", "softmax"):
-        stats = _fold_source(case)
+        slabs, _ = _iter_source_slabs(case)
         if method in ("zscore", "center"):
-            mean = stats.finish_scalar("mean")
-            std = stats.finish_scalar("std") if method == "zscore" else 1.0
+            if method == "zscore":
+                mean, var = _mean_var(slabs)
+                std = math.sqrt(var)
+            else:
+                mean, std = _reduce_scalar(case, "mean"), 1.0
             pass1 = mean
             apply = (
                 (lambda x, mean=mean, std=std: (x - mean) / std)
@@ -393,17 +529,16 @@ def _transform_two_pass(case: BenchCase, method: str) -> float:
                 else (lambda x, mean=mean: x - mean)
             )
         elif method == "minmax":
-            lo = stats.finish_scalar("min")
-            hi = stats.finish_scalar("max")
+            lo, hi = _min_max(slabs)
             rng = hi - lo if hi != lo else 1.0
             pass1 = lo
             apply = lambda x, lo=lo, rng=rng: (x - lo) / rng
         elif method == "scale":
-            std = stats.finish_scalar("std")
+            std = _reduce_scalar(case, "std")
             pass1 = std
             apply = lambda x, std=std: x / std if std != 0.0 else np.nan
         elif method in ("log1p", "sqrt"):
-            lo = stats.finish_scalar("min")
+            lo = _reduce_scalar(case, "min")
             pass1 = lo
             apply = (
                 (lambda x, lo=lo: np.log1p(x - lo))
@@ -411,7 +546,7 @@ def _transform_two_pass(case: BenchCase, method: str) -> float:
                 else (lambda x, lo=lo: np.sqrt(np.maximum(x - lo, 0.0)))
             )
         else:  # softmax — extra pass for sum(exp(x-max))
-            mx = stats.finish_scalar("max")
+            mx = _reduce_scalar(case, "max")
             sum_exp = 0.0
             slabs, _ = _iter_source_slabs(case)
             for slab in slabs:

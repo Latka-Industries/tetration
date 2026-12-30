@@ -102,3 +102,88 @@ fn f16_sum_sumsq_matches_scalar_chunks() {
     let (min, max) = f16_min_max(&vals);
     assert!(min <= max);
 }
+
+#[test]
+fn lane_kernels_handle_tails_and_special_values() {
+    use crate::query::fold::variance_simd::{
+        any_inf, f32_sum, f64_sum, inf_count, nan_count, nan_m2, nan_sum,
+    };
+
+    for len in [0_usize, 1, 7, 8, 15, 16, 17, 2047, 2048, 5000] {
+        let clean: Vec<f32> = (0..len).map(|i| (i % 19) as f32 - 4.0).collect();
+        let wide: Vec<f64> = clean.iter().map(|&v| f64::from(v)).collect();
+        let want: f64 = wide.iter().sum();
+        assert_eq!(f32_sum(&clean), want);
+        assert_eq!(f64_sum(&wide), want);
+        assert_eq!(f32_sum_sumsq(&clean), scalar_f32_sum_sumsq(&clean));
+        assert_eq!(nan_sum(&clean), (want, len as u64));
+        assert!(!any_inf(&clean));
+        let m2: f64 = wide.iter().map(|x| (x - 2.0) * (x - 2.0)).sum();
+        assert_eq!(nan_m2(&clean, 2.0, false), m2);
+
+        let holed: Vec<f32> = clean
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| if i % 5 == 0 { f32::NAN } else { v })
+            .collect();
+        let kept: Vec<f64> = holed
+            .iter()
+            .filter(|v| !v.is_nan())
+            .map(|&v| f64::from(v))
+            .collect();
+        assert_eq!(
+            nan_sum(&holed),
+            (kept.iter().sum::<f64>(), kept.len() as u64)
+        );
+        let m2: f64 = kept.iter().map(|x| (x - 2.0) * (x - 2.0)).sum();
+        assert_eq!(nan_m2(&holed, 2.0, true), m2);
+        assert_eq!(f32_min_max(&holed), scalar_f32_min_max(&holed));
+        assert!(!any_inf(&holed));
+        assert_eq!(nan_count(&holed), len - kept.len());
+        assert_eq!(inf_count(&holed), 0);
+
+        for at in [0, len / 2, len.saturating_sub(1)] {
+            if len > 0 {
+                let mut spiked = holed.clone();
+                spiked[at] = f32::NEG_INFINITY;
+                assert!(any_inf(&spiked));
+                assert_eq!(inf_count(&spiked), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn nan_std_slab_matches_per_element_welford() {
+    use crate::query::fold::reduction::{ReductionKind as K, ValueAccum};
+
+    let offset: Vec<f64> = (0..10_000)
+        .map(|i| {
+            if i % 11 == 3 {
+                f64::NAN
+            } else {
+                1e9 + f64::from(i % 7) * 0.25
+            }
+        })
+        .collect();
+    let mut lone = vec![f64::NAN; 5000];
+    lone[4321] = 3.0;
+    let mut inf = offset.clone();
+    inf[3000] = f64::INFINITY;
+    let cases = [offset, lone, inf, vec![f64::NAN; 100], vec![f64::INFINITY]];
+    for vals in &cases {
+        for op in [K::NanStd, K::NanMean] {
+            let mut slow = ValueAccum::default();
+            for &v in vals {
+                slow.push_kind(v, op);
+            }
+            let mut fast = ValueAccum::default();
+            fast.push_f64_le_bytes(bytemuck::cast_slice(vals), op);
+            let (a, b) = (slow.finish_f64(op), fast.finish_f64(op));
+            assert!(
+                (a.is_nan() && b.is_nan()) || a == b || (a - b).abs() <= 1e-5 * a.abs().max(1.0),
+                "{op:?}: {a} != {b}"
+            );
+        }
+    }
+}

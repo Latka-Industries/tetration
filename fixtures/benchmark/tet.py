@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -188,6 +189,9 @@ def run_tet_op(
     execution = payload.get("execution") or {}
     read_plan = payload.get("read_plan") or {}
     value = extract_tet_value(op, execution)
+    # `.tet` writes NaN and ±inf as JSON null; injected runs carry that as NaN.
+    if case.injected and value is None and meta.result_key in execution:
+        value = math.nan
     chunks = read_plan.get("chunk_count")
     device_label = _device_label(execution)
     strategy = execution.get("memory_strategy")

@@ -5,6 +5,8 @@
 ### Added
 
 - `tet publish --drop DATASET` leaves a published dataset out of the next generation. Jobs accept a matching `drop` list (THI-903).
+- `bench-large --nan-frac` and `--inf-frac` inject seeded NaN and ±inf values into the benchmark data.
+- `bench-large` times scalar and QC ops single-threaded and in parallel for both the source and `.tet`. `--no-four-way` restores one run per side.
 - Opt-in CUDA hardware test sharing its cases with the ROCm test, and `mise cuda-modal` (`scripts/modal_cuda_test.py`) to run it on a Modal T4 (THI-926).
 - Multi-GPU sharding tests: `mise cuda-modal-multi` runs `cuda:multi` on two Modal T4s and checks each GPU's share of the work, and CI runs the same cases on fake devices.
 - Bench smoke timing history on GitHub Pages via `github-action-benchmark`; `bench-large` now also writes `chart.json` next to `report.json` (THI-896).
@@ -15,6 +17,7 @@
 
 ### Changed
 
+- Faster CPU scalar reductions on `f32` and `f64` data. Sums, variances, `nan_mean`, `nan_std`, `any_inf`, `nan_count`, and `inf_count` use vectorized kernels, large raw chunks are read in buffered pieces, and `count` no longer reads payload bytes in out-of-core scans.
 - `all_finite`, `any_nan`, and `any_inf` windows with fewer cells than `min_count` return `null`. In Rust these reduced fields are now `Vec<Option<bool>>` (THI-928).
 - `arg_min` and `arg_max` return `null` when no cells remain or a window is below `min_count`. They returned 0. A scalar result keeps its key with a `null` value, and the Rust fields now hold `Option<u64>` values (THI-932).
 - `correlation` returns NaN for every entry involving a constant variable, including its diagonal. It returned 0, and 1 on the diagonal (THI-931).
@@ -22,6 +25,7 @@
 
 ### Fixed
 
+- The macOS available-memory estimate counts reclaimable file cache, so queries no longer switch to out-of-core mode early. It also reads the kernel directly without spawning `sysctl`.
 - Publishing keeps the datasets and metadata already in the package, so appending gives the same result whether or not `tet gc` ran. Overwriting an existing dataset now takes `--replace` (THI-903).
 - Zarr export pads partial edge chunks to the full chunk shape, so the importer accepts stores whose chunk size doesn't divide the shape (THI-929).
 - HDF5 export writes attributes as strings, which re-import reads back. They were stored as bytes and dropped (THI-930).
@@ -87,6 +91,7 @@
 - `transform` with an `execution.device` hint no longer panics.
 - Multiprocess distributed reads keep NaN and infinite values and apply `filter` / `label_filter`. Sharded folds refuse per-axis, `group_by`, and `window` reductions, which they had computed as one scalar, and resolve `null_count` fill from the dataset.
 - `nan_mean`, `nan_std`, `nan_count`, `inf_count`, and `null_count` now return correct results on the per-axis and windowed fold paths, and on the `f64`, `f16`, and integer scalar fold paths that previously returned NaN or 0.
+- `bench-large` source timings now compute only the requested op, so comparisons with `.tet` no longer charge Python for every statistic.
 
 ## [0.8.3] - 2026-10-25
 

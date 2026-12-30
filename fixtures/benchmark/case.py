@@ -22,6 +22,7 @@ class BenchCase:
     tet_out: Path
     gen_target: str
     logical_bytes: int
+    injected: bool = False  # `data` holds seeded NaN / inf values
 
     @property
     def logical_gib(self) -> str:

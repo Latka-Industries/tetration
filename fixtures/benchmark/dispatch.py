@@ -7,12 +7,14 @@ import os
 from benchmark.case import cases_for
 from benchmark.constants import (
     DEFAULT_FORMATS,
+    DEFAULT_OPS,
     DEFAULT_TET_DEVICE,
     DEFAULT_TIERS,
     FormatName,
     TierName,
     parse_tiers,
 )
+from benchmark.inject import Injection
 from benchmark.log import log
 from benchmark.report import parse_ops, write_report
 from benchmark.runner import bench_case, cleanup_format_tree
@@ -29,9 +31,15 @@ def run_benchmark(
     tet_device: str | None = None,
     run_id: str | None = None,
     no_clobber: bool = False,
+    four_way: bool = True,
+    injection: Injection | None = None,
 ) -> int:
     fmt_list: list[FormatName] = list(formats or DEFAULT_FORMATS)
     op_list = parse_ops(ops)
+    if injection:
+        other = [op for op in op_list if op not in DEFAULT_OPS]
+        if other:
+            raise ValueError(f"NaN/inf injection supports only scalar and QC ops, got {other}")
     tier_list: tuple[TierName, ...] = parse_tiers(tiers) if tiers is not None else DEFAULT_TIERS
     job_count = jobs if jobs is not None else int(os.environ.get("BENCH_JOBS", "0"))
     device = (
@@ -57,6 +65,8 @@ def run_benchmark(
                     ops=op_list,
                     skip_ops=skip_ops,
                     tet_device=device,
+                    four_way=four_way,
+                    injection=injection,
                 )
             )
         cleanup_format_tree(fmt)

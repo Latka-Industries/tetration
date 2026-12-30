@@ -106,6 +106,14 @@ Sequential per **tier**, then wipe the whole **format** tree before the next for
 **Primary comparison:** full-tensor ops on the native file vs **`.tet`** query — see `fixtures/benchmark/constants.py` (`OP_REGISTRY`). Slice the matrix with **`--tier small|large|extra|all`** and **`--ops`** groups (`default`, `scalar`, `qc`, `transforms`, `windows` / `query06`, `align_group`, `all`) or named ops. **Default** ops: scalar + QC. **Windows** (`window_bins_sum`, `window_rolling_sum`) compare NumPy slab folds vs `.tet` (same axis/size/mode). **Align / group_by** (`align_check`, `group_by_sum`, `group_by_labels_sum`) use a dual-dataset 2-D HDF5 fixture (h5 only; other formats skip). Group_by reports **ST + parallel** (two page-cache warms, like `bench:index`) and uses a **chunk-aligned** fold when kept axes have tile extent 1 (per-chunk scalar slab sum).  
 **Secondary:** **convert** time (one-time import).
 
+**Source comparison:** the source side reads the same data with h5py, netCDF4, or zarr-python and reduces it with NumPy, one 64 MiB slab at a time, computing only the requested op (`count` comes from metadata). Scalar and QC ops run four ways: source and `.tet`, each single-threaded and parallel. Parallel source splits the array across a warm process pool with the same worker count as `.tet` (`RAYON_NUM_THREADS` caps both). `.tet` time includes starting the `tet` process, and every mode follows a warm-up pass. In `report.json`, `source_s` is single-threaded and `tet_s` repeats `tet_s_par`. Pass `--no-four-way` for one run per side with `.tet`'s default execution.
+
+**NaN and inf:** `--nan-frac [FRAC]` and `--inf-frac [FRAC]` overwrite that fraction of the generated values (1% when no value is given) at random positions chosen by `--inject-seed`. Infinities get random signs. Injection happens after the workload check, applies to scalar and QC ops only, and the report records the exact counts. In these runs source `min` and `max` skip NaN to match `.tet`. Because `.tet` writes both NaN and ±inf as JSON `null`, any non-finite source value matches a null `.tet` result. `any_inf` stops at the first infinity, so its timing depends on where that lands.
+
+```sh
+uv run --directory fixtures bench-large h5 --tier small --nan-frac 0.01 --inf-frac 0.001
+```
+
 `.tet` query timing uses **`execution.device: auto`** by default (`tet query --device auto`); override with `--tet-device cpu` or `TET_BENCH_DEVICE`. Reports include a **device** column (`device_used` and fallback reason when CPU wins).
 
 **Interpreting the device column (Phase 10):**
@@ -155,7 +163,7 @@ Results (gitignored):
 - `fixtures/bench_results/latest.md` — convenience copy of the last run
 - `fixtures/bench_results/runs/<git>_<timestamp>/report.md` — archived markdown
 - `fixtures/bench_results/runs/<git>_<timestamp>/report.json` — same run, machine-readable
-- `fixtures/bench_results/runs/<git>_<timestamp>/chart.json` — convert, `.tet`, and source timings in `github-action-benchmark` format
+- `fixtures/bench_results/runs/<git>_<timestamp>/chart.json` — convert and `.tet` timings in `github-action-benchmark` format
 
 ## CI / local smoke (THI-895)
 
@@ -186,8 +194,8 @@ Peak disk per **extra_large** row ≈ **one** 20 GiB file (source or `.tet`, n
 
 Charts: <https://latka-industries.github.io/tetration/dev/bench/>
 
-- Each successful run on `main` records convert, `.tet`, and source timings for every format and default op
-- The page shows the latest run as bars and the history as lines: convert time per format, median `.tet` time per op, and speedup (source time ÷ `.tet` time)
+- Each successful run on `main` records convert and `.tet` timings for every format and default op
+- The page shows the latest run as bars and the history as lines: convert time per format and median `.tet` time per op
 - Edit the page in [`.github/bench-chart/index.html`](../.github/bench-chart/index.html); the next published run copies it to `gh-pages`
 - History lives in `dev/bench/data.js` on the `gh-pages` branch, which is excluded from the signed-commits ruleset
 - Runs from other branches and local runs are not recorded; the chart only grows when someone dispatches the workflow

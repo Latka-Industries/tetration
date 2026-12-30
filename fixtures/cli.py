@@ -14,6 +14,7 @@ from benchmark.constants import (
     FormatName,
     OP_GROUPS,
 )
+from benchmark.inject import DEFAULT_FRACTION, DEFAULT_SEED, Injection
 from benchmark.dispatch import run_benchmark
 from generate.dispatch import GENERATE_TARGETS, run_target
 
@@ -132,6 +133,29 @@ def _build_parser() -> argparse.ArgumentParser:
         help="archive under bench_results/runs/ID/ (default: <git>_<UTC timestamp>)",
     )
     bench.add_argument(
+        "--no-four-way",
+        action="store_true",
+        help="time scalar/QC ops once per side (single-threaded source, default .tet)",
+    )
+    for kind, what in (("nan", "NaN"), ("inf", "±inf")):
+        bench.add_argument(
+            f"--{kind}-frac",
+            type=float,
+            nargs="?",
+            const=DEFAULT_FRACTION,
+            default=0.0,
+            metavar="FRAC",
+            help=f"replace this fraction of values with {what} "
+            f"({DEFAULT_FRACTION} when given without a value; scalar/QC ops only)",
+        )
+    bench.add_argument(
+        "--inject-seed",
+        type=int,
+        default=DEFAULT_SEED,
+        metavar="N",
+        help=f"seed for --nan-frac / --inf-frac placement (default: {DEFAULT_SEED})",
+    )
+    bench.add_argument(
         "--no-clobber",
         action="store_true",
         help="fail if --run-id directory already exists",
@@ -141,13 +165,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
     if args.command == "generate":
         run_target(args.target, quiet=args.quiet)
         return 0
     if args.command == "bench":
         skip_ops = args.skip_ops or args.skip_mean or args.skip_query
         formats: list[FormatName] = list(args.formats or DEFAULT_FORMATS)
+        try:
+            injection = Injection(args.nan_frac, args.inf_frac, args.inject_seed)
+        except ValueError as exc:
+            parser.error(str(exc))
         return run_benchmark(
             formats=formats,
             ops=args.ops,
@@ -157,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
             tet_device=args.tet_device,
             run_id=args.run_id,
             no_clobber=args.no_clobber,
+            four_way=not args.no_four_way,
+            injection=injection or None,
         )
     return 1
 

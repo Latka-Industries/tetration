@@ -1,5 +1,6 @@
 //! Chunk payload I/O: mmap slices, codec decode, and per-element visitation.
 
+mod buffered;
 mod elem;
 mod prepare;
 mod scatter;
@@ -7,7 +8,8 @@ mod visit;
 
 pub use prepare::planned_chunk_mmap_slices;
 
-pub(crate) use elem::ChunkElem;
+pub(crate) use buffered::{BufferedChunk, BufferedFold};
+pub(crate) use elem::{ChunkElem, FoldChunkElem};
 
 // Re-export the former flat-module `pub`/`pub(crate)` surface so call sites keep
 // `chunk_decode::…` paths. Some symbols are only used inside this directory today.

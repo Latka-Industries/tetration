@@ -46,6 +46,9 @@ def main() -> int:
                 loc = f"{row.get('format')}/{row.get('tier')} {op}"
                 if row.get("tet_s") is None:
                     errors.append(f"query failed for {loc}")
+                for key in ("source_s_par", "tet_s_st", "tet_s_par"):
+                    if row.get(key) is None:
+                        errors.append(f"missing {key} for {loc}")
                 if row.get("mismatch"):
                     errors.append(f"value mismatch for {loc}")
 

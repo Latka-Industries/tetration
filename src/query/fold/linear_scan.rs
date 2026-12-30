@@ -14,6 +14,9 @@ use crate::utils::wire;
 /// Raw payload bytes per sequential scan window (64 MiB — matches bench slab size).
 pub const SCAN_WINDOW_RAW_BYTES: usize = 64 * 1024 * 1024;
 
+/// Bytes per positional read when streaming from a file handle.
+const FILE_WINDOW_RAW_BYTES: usize = 256 * 1024;
+
 /// Contiguous raw byte range covering the full logical selection in on-disk order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContiguousRawSpan {
@@ -273,15 +276,17 @@ fn fold_span_file(
     elem_size: usize,
     mut fold_window: impl FnMut(&mut ValueAccum, &[u8], usize) -> bool,
 ) -> Result<(ValueAccum, bool), TetError> {
-    let win_cap = SCAN_WINDOW_RAW_BYTES.min(span.len).max(elem_size);
-    let mut buf = vec![0u8; win_cap];
+    // A small reused buffer stays cache-resident between the read and the fold.
+    let win_cap = FILE_WINDOW_RAW_BYTES.min(span.len).max(elem_size);
+    let mut storage = vec![0u64; win_cap.div_ceil(8)];
+    let buf = bytemuck::cast_slice_mut::<u64, u8>(&mut storage);
     let mut acc = ValueAccum::default();
     let mut offset = 0usize;
     let mut global_elems = 0usize;
     let mut saw_preview = false;
 
     while offset < span.len {
-        let win_len = SCAN_WINDOW_RAW_BYTES.min(span.len - offset);
+        let win_len = FILE_WINDOW_RAW_BYTES.min(span.len - offset);
         let window = &mut buf[..win_len];
         read_exact_at(file, window, (span.start + offset) as u64)
             .map_err(|e| TetError::Validation(format!("linear scan read failed: {e}")))?;
@@ -566,7 +571,8 @@ pub(crate) fn fold_read_plan_scalar_linear(
     let tiled = preview_cap > 0 && !span_is_row_major(plan);
     let p = LinearFoldParams {
         mmap,
-        tet_path,
+        // `count` only needs lengths, so fold over the mapping without touching its pages.
+        tet_path: tet_path.filter(|_| kind != ReductionKind::Count),
         span,
         elem_size,
         kind,

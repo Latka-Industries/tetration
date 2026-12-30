@@ -6,6 +6,8 @@ use super::merge::{ScalarChunkWork, merge_scalar_chunks, sum_chunk_bytes};
 use super::preview::{ParallelPreview, allocate_preview};
 use super::workers::with_fold_workers;
 use crate::query::decode;
+use crate::query::decode::chunk_decode::{BufferedChunk, BufferedFold, FoldChunkElem};
+use crate::query::decode::scatter_sink::{DisjointBuffer, ScatterSink};
 use crate::query::fold::{reduction, shared};
 use crate::query::materialize::int::IntVisit;
 use crate::query::types::{ReadPlan, TetError, fold_keeps_element};
@@ -105,6 +107,50 @@ impl ScalarFoldVisit {
     }
 }
 
+/// Largest unit of parallel work, so a few big chunks still spread over every worker.
+const MAX_PIECE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Fold through positional reads when every chunk qualifies.
+fn buffered_fold<E>(
+    mmap: &[u8],
+    plan: &ReadPlan,
+    kind: reduction::ReductionKind,
+    reader: &BufferedFold,
+    preview: DisjointBuffer<'_, E>,
+    workers: Option<usize>,
+) -> Result<Option<Vec<ScalarChunkWork>>, TetError>
+where
+    E: FoldChunkElem + Send,
+    for<'a> DisjointBuffer<'a, E>: ScatterSink<E>,
+{
+    let mut pieces = Vec::with_capacity(plan.chunks.len());
+    for c in &plan.chunks {
+        let Some(chunk) = BufferedChunk::new::<E>(mmap, plan, c)? else {
+            return Ok(None);
+        };
+        pieces.extend(chunk.pieces::<E>(MAX_PIECE_BYTES));
+    }
+    with_fold_workers(workers, || {
+        pieces
+            .par_iter()
+            .with_max_len(1)
+            .map_init(
+                || reader.fork(),
+                |r, &piece| {
+                    let mut value = reduction::ValueAccum::default();
+                    let bytes = r.fold::<E>(piece, kind, &mut value, preview)?;
+                    Ok(ScalarChunkWork {
+                        bytes,
+                        value,
+                        arg: reduction::ArgIndexAccum::default(),
+                    })
+                },
+            )
+            .collect::<Result<Vec<_>, TetError>>()
+            .map(Some)
+    })
+}
+
 fn parallel_scalar_fold_chunks(
     mmap: &[u8],
     plan: &ReadPlan,
@@ -113,6 +159,20 @@ fn parallel_scalar_fold_chunks(
     preview: ParallelPreview<'_>,
     workers: Option<usize>,
 ) -> Result<Vec<ScalarChunkWork>, TetError> {
+    if let Some(reader) = BufferedFold::open(mmap, plan, kind) {
+        let parts = match visit {
+            ScalarFoldVisit::F32 => {
+                buffered_fold::<f32>(mmap, plan, kind, &reader, preview.f32_cells(), workers)?
+            }
+            ScalarFoldVisit::F64 => {
+                buffered_fold::<f64>(mmap, plan, kind, &reader, preview.f64_cells(), workers)?
+            }
+            ScalarFoldVisit::F16 | ScalarFoldVisit::Int(_) => None,
+        };
+        if let Some(parts) = parts {
+            return Ok(parts);
+        }
+    }
     with_fold_workers(workers, || {
         plan.chunks
             .par_iter()

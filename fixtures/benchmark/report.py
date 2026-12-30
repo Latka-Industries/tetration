@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -30,9 +31,23 @@ def _cell(seconds: float | None) -> str:
 def _val(value: float | None) -> str:
     if value is None:
         return "-"
+    if not math.isfinite(value):
+        return str(value)
     if value == int(value) and abs(value) < 1e15:
         return str(int(value))
     return f"{value:.6g}"
+
+
+def _tet_val(row: BenchRow, value: float | None) -> str:
+    # `.tet` reports every non-finite result as null.
+    if row.injection and value is not None and math.isnan(value):
+        return "non-finite"
+    return _val(value)
+
+
+def _json_val(value: float | None) -> float | str | None:
+    """Strict JSON has no NaN or inf, so those are written as strings."""
+    return value if value is None or math.isfinite(value) else str(value)
 
 
 def format_md_table(
@@ -82,6 +97,32 @@ def make_run_id(git_rev: str) -> str:
     return f"{git_rev}_{ts}"
 
 
+def _speedup(source: float | None, tet: float | None) -> str:
+    return f"{source / tet:.2f}x" if source is not None and tet else "-"
+
+
+def _four_way_table(op: OpName, rows: list[BenchRow]) -> list[str]:
+    headers = [
+        "format", "tier", "GiB",
+        "source ST (s)", ".tet ST (s)", "ST speedup",
+        "source par (s)", ".tet par (s)", "par speedup",
+        "source", ".tet", "device", "note",
+    ]
+    body = []
+    for row in rows:
+        r = row.ops.get(op)
+        if r is None:
+            continue
+        body.append([
+            row.case.format, row.case.tier, row.case.logical_gib,
+            _cell(r.source_s), _cell(r.tet_s_st), _speedup(r.source_s, r.tet_s_st),
+            _cell(r.source_s_par), _cell(r.tet_s_par), _speedup(r.source_s_par, r.tet_s_par),
+            _val(r.source_value), _tet_val(row, r.tet_value) + (" ⚠" if r.mismatch else ""),
+            r.tet_device or "-", r.note or "",
+        ])
+    return format_md_table(headers, body, aligns=["left"] * 2 + ["right"] * 9 + ["left"] * 2)
+
+
 def _build_markdown_lines(
     *,
     jobs: int,
@@ -92,7 +133,7 @@ def _build_markdown_lines(
     git_rev: str,
     run_id: str,
 ) -> list[str]:
-    slab_mib = CHUNK_ELEMS // (1024 * 1024)
+    slab_mib = CHUNK_ELEMS * 4 // (1024 * 1024)
     spec = spec_summary()
     lines = [
         "# Small / large / extra_large benchmark",
@@ -110,14 +151,34 @@ def _build_markdown_lines(
         "values compare pass-1 stats unless noted",
         "- **Align / group_by:** dual-dataset 2-D h5 fixture (`align_check`, `group_by_sum`, "
         "`group_by_labels_sum`); other formats skip; group_by reports ST + parallel",
-        f"- **Source:** Python {slab_mib} MiB slabs, warm 2nd pass (skipped when not comparable)",
+        f"- **Source:** NumPy over {slab_mib} MiB slabs, one op per pass, "
+        "warm 2nd pass (skipped when not comparable)",
+        "- **ST / par:** single-threaded and parallel runs. Parallel source uses a warm process "
+        "pool with as many workers as `.tet`; `.tet` sets `execution.fold_parallel`. "
+        "`speedup` is source time / `.tet` time in the same mode",
         f"- **`.tet`:** `tet query --execute --device {tet_device or DEFAULT_TET_DEVICE}` "
-        "(stats JSON); align/group_by uses two page-cache warms then ST + parallel timed runs",
+        "(stats JSON), wall time including process start; align/group_by uses two page-cache warms then ST + parallel timed runs",
         f"- **Ops skipped:** {skip_ops}",
+        *(
+            f"- **Injected ({row.case.format}/{row.case.tier}):** "
+            f"{row.injection['nan_count']} NaN, {row.injection['inf_count']} ±inf "
+            f"(seed {row.injection['seed']})"
+            for row in rows
+            if row.injection
+        ),
         "",
         "## Notes",
         "",
-        "- **zarr** source times use Python dir-store raw f32 chunks; compare `.tet` vs h5/netcdf, not zarr source as a ceiling.",
+        "- Source `count` reads the array length from metadata.",
+        *(
+            [
+                "- Injected runs: source `min`/`max` skip NaN like `.tet`. `.tet` reports NaN "
+                "and ±inf as null, shown as `non-finite` and matched against any non-finite "
+                "source value.",
+            ]
+            if any(row.injection for row in rows)
+            else []
+        ),
         "- Rows with `n/a` source skipped ops that do not line up for that format.",
         "- `⚠` = source vs `.tet` value mismatch beyond tolerance.",
         "- Workload verified against committed `benchmark/spec.json` after each generate.",
@@ -151,6 +212,12 @@ def _build_markdown_lines(
 
     for op in ops:
         lines.extend([f"## {op}", ""])
+        if any(op in row.ops and row.ops[op].tet_s_par is not None for row in rows) and (
+            op in DEFAULT_OPS
+        ):
+            lines.extend(_four_way_table(op, rows))
+            lines.append("")
+            continue
         has_st_par = any(
             (row.ops.get(op) is not None and row.ops[op].tet_s_st is not None) for row in rows
         )
@@ -215,7 +282,7 @@ def _build_markdown_lines(
                 src_s = _cell(r.source_s)
                 src_v = _val(r.source_value)
             flag = " ⚠" if r.mismatch else ""
-            tet_v = _val(r.tet_value) + flag
+            tet_v = _tet_val(row, r.tet_value) + flag
             if has_st_par:
                 op_rows.append(
                     [
@@ -268,6 +335,7 @@ def _build_json_payload(
             "gib": row.case.logical_gib,
             "convert_s": row.convert_s,
             "chunks": row.chunks,
+            **({"injection": row.injection} if row.injection else {}),
         }
         for row in rows
     ]
@@ -284,11 +352,17 @@ def _build_json_payload(
                     "tier": row.case.tier,
                     "gib": row.case.logical_gib,
                     "source_s": r.source_s,
+                    "source_s_par": r.source_s_par,
+                    "source_workers": r.source_workers,
                     "tet_s": r.tet_s,
                     "tet_s_st": r.tet_s_st,
                     "tet_s_par": r.tet_s_par,
-                    "source_value": r.source_value,
-                    "tet_value": r.tet_value,
+                    "source_value": _json_val(r.source_value),
+                    "tet_value": (
+                        "non-finite"
+                        if row.injection and r.tet_value is not None and math.isnan(r.tet_value)
+                        else _json_val(r.tet_value)
+                    ),
                     "tet_device": r.tet_device,
                     "fold_parallel": r.fold_parallel,
                     "io_regime": r.io_regime,
@@ -349,8 +423,6 @@ def _build_chart_payload(payload: dict) -> list[dict]:
         for row in op_rows:
             if row["tet_s"] is not None:
                 chart.append(entry(row, op, "ms", row["tet_s"] * 1000))
-            if row["source_s"] is not None:
-                chart.append(entry(row, f"source {op}", "ms", row["source_s"] * 1000))
     return chart
 
 
