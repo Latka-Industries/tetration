@@ -30,6 +30,11 @@
   .head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
   .head p, .note { font-size: 13px; }
   .plot { position: relative; height: 300px; }
+  .stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .fill { display: flex; flex-direction: column; }
+  .plot.tall { flex: 1; min-height: 520px; height: auto; }
+  .plot.short { height: 130px; }
+  select { font: inherit; font-size: 13px; padding: 3px 6px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
   label { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
   .scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -48,26 +53,41 @@
   <div id="content" hidden>
     <h2>Latest run</h2>
     <div class="grid">
-      <section class="card">
-        <div class="head"><div><h3>Convert time</h3><p>Seconds to convert to .tet.</p></div></div>
-        <div class="plot"><canvas id="convert-bars"></canvas></div>
-      </section>
-      <section class="card">
-        <div class="head"><div><h3>.tet query time</h3><p>Milliseconds, median across file types.</p></div></div>
-        <div class="plot"><canvas id="query-bars"></canvas></div>
+      <div class="stack">
+        <section class="card">
+          <div class="head"><div><h3>Convert time</h3><p>Seconds to convert to .tet.</p></div></div>
+          <div class="plot short"><canvas id="convert-bars"></canvas></div>
+        </section>
+        <section class="card">
+          <div class="head"><div><h3>.tet query time</h3><p>Milliseconds, median across file types. Each op shows single-threaded and parallel.</p></div></div>
+          <div class="plot" style="height:340px"><canvas id="query-bars"></canvas></div>
+        </section>
+      </div>
+      <section class="card fill">
+        <div class="head"><div><h3>Speedup over the source format</h3><p>Source time ÷ .tet time, single-threaded and parallel. Source times use the bench harness's Python readers.</p></div></div>
+        <div class="plot tall"><canvas id="speedup-bars"></canvas></div>
       </section>
     </div>
 
     <h2>History</h2>
     <p id="single" class="note" style="margin-bottom:12px" hidden>Only one run so far. Lines appear after the next run.</p>
     <div class="grid">
-      <section class="card wide">
+      <section class="card">
         <div class="head"><div><h3>Convert time</h3><p>Seconds.</p></div></div>
         <div class="plot"><canvas id="convert-lines"></canvas></div>
+      </section>
+      <section class="card">
+        <div class="head">
+          <div><h3>Speedup over the source format</h3><p>Source time ÷ .tet time.</p></div>
+          <label>Mode <select id="speedup-mode"><option value="par">Parallel</option><option value="ST">Single-thread</option></select></label>
+          <label>Op <select id="speedup-op"></select></label>
+        </div>
+        <div class="plot"><canvas id="speedup-lines"></canvas></div>
       </section>
       <section class="card wide">
         <div class="head">
           <div><h3>.tet query time</h3><p>Milliseconds, median across file types. Click an op in the legend to hide it.</p></div>
+          <label>Mode <select id="query-mode"><option value="par">Parallel</option><option value="ST">Single-thread</option></select></label>
           <label><input type="checkbox" id="log-scale" checked> Log scale</label>
         </div>
         <div class="plot" style="height:380px"><canvas id="query-lines"></canvas></div>
@@ -77,7 +97,13 @@
     <h2>All measurements</h2>
     <div class="card scroll">
       <table>
-        <thead><tr><th>Measurement</th><th>File type</th><th>Latest</th><th>Change</th></tr></thead>
+        <thead><tr>
+          <th>Measurement</th><th>File type</th>
+          <th>.tet ST</th><th>.tet par</th>
+          <th>Change ST</th><th>Change par</th>
+          <th>Source ST</th><th>Source par</th>
+          <th>ST speedup</th><th>par speedup</th>
+        </tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
@@ -85,8 +111,10 @@
 </main>
 <script>
 const FORMAT_COLORS = { h5: "#3b82f6", netcdf: "#e8833a", zarr: "#22a06b" };
+const MODE_COLORS = { ST: "#64748b", par: "#0ea5b7" };
 const OP_COLORS = ["#3b82f6", "#e8833a", "#22a06b", "#d6457a", "#8b5cf6", "#0ea5b7", "#b08900", "#ef4444", "#64748b", "#84a51c", "#a16207", "#c026d3"];
 const UNIT_MS = { ns: 1e-6, "µs": 1e-3, us: 1e-3, ms: 1, s: 1000 };
+const MODES = ["ST", "par"];
 
 const data = window.BENCHMARK_DATA || { entries: {} };
 const entries = Object.values(data.entries || {}).flat().sort((a, b) => a.date - b.date);
@@ -94,19 +122,23 @@ const entries = Object.values(data.entries || {}).flat().sort((a, b) => a.date -
 const formats = [], ops = [];
 const add = (list, v) => { if (!list.includes(v)) list.push(v); };
 
-// "<format>/<tier> convert" | "<format>/<tier> <op>"
+// "<format>/<tier> convert" | "<format>/<tier> <op> ST|par" | "<format>/<tier> source <op> ST|par"
+// Older names without ST/par land in the parallel bucket.
+const NAME = /^([^/\s]+)\/\S+ (?:(source) )?(\S+)(?: (ST|par))?$/;
 const runs = entries.map((e) => {
-  const run = { commit: e.commit, date: e.date, extra: "", convert: {}, tet: {} };
+  const run = { commit: e.commit, date: e.date, extra: "", convert: {}, tet: {}, source: {} };
   for (const b of e.benches) {
-    const m = /^([^/\s]+)\/\S+ (\S+)$/.exec(b.name);
+    const m = NAME.exec(b.name);
     if (!m || !(b.unit in UNIT_MS)) continue;
-    const [, fmt, key] = m;
+    const [, fmt, isSource, key, mode] = m;
     const ms = b.value * UNIT_MS[b.unit];
     add(formats, fmt);
     run.extra = run.extra || b.extra || "";
-    if (key === "convert") { run.convert[fmt] = ms; continue; }
+    if (key === "convert" && !isSource) { run.convert[fmt] = ms; continue; }
     add(ops, key);
-    (run.tet[key] ||= {})[fmt] = ms;
+    const bucket = isSource ? run.source : run.tet;
+    const slot = ((bucket[key] ||= {})[mode || "par"] ||= {});
+    slot[fmt] = ms;
   }
   return run;
 });
@@ -117,12 +149,27 @@ const median = (xs) => {
   const mid = s.length >> 1;
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 };
-const opTime = (run, op) => median(Object.values(run.tet[op] || {}));
+const timeAt = (run, side, op, mode, fmt) => run[side][op]?.[mode]?.[fmt] ?? null;
+const opTime = (run, op, mode) => median(formats.map((f) => timeAt(run, "tet", op, mode, f)));
+const speedup = (run, op, mode, fmt) => {
+  const t = timeAt(run, "tet", op, mode, fmt), s = timeAt(run, "source", op, mode, fmt);
+  return t > 0 && s > 0 ? s / t : null;
+};
 const num = (v) => v == null ? "–" : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
 const fmtMs = (v) => v == null ? "–" : `${num(v)} ms`;
 const fmtS = (v) => v == null ? "–" : `${num(v / 1000)} s`;
+const fmtX = (v) => v == null ? "–" : `${num(v)}×`;
+const fmtSpeedup = (run, op, mode, f) => {
+  const x = speedup(run, op, mode, f);
+  return x == null ? "–" : `${fmtX(x)} (${fmtMs(timeAt(run, "source", op, mode, f))} → ${fmtMs(timeAt(run, "tet", op, mode, f))})`;
+};
 const color = (fmt) => FORMAT_COLORS[fmt] || "#8b5cf6";
 const day = (d) => new Date(d).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+const changeCell = (now, before) => {
+  if (now == null || !(before > 0)) return el("td", "–");
+  const pct = ((now - before) / before) * 100;
+  return el("td", `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`, pct >= 10 ? "worse" : pct <= -10 ? "better" : "");
+};
 
 function el(tag, text, cls) {
   const n = document.createElement(tag);
@@ -153,30 +200,56 @@ function render() {
   const chart = (id, cfg) => new Chart(document.getElementById(id), cfg);
   const tip = (f) => ({ callbacks: { label: (c) => `${c.dataset.label}: ${f(c.raw)}` } });
 
-  // Latest run
   chart("convert-bars", {
     type: "bar",
     data: { labels: formats, datasets: [{ label: "Convert", data: formats.map((f) => last.convert[f] ?? null), backgroundColor: formats.map(color) }] },
     options: { indexAxis: "y", plugins: { legend: { display: false }, tooltip: tip(fmtS) }, scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v / 1000} s` } } } },
   });
-  const sorted = [...ops].sort((a, b) => (opTime(last, b) ?? 0) - (opTime(last, a) ?? 0));
+  const sorted = [...ops].sort((a, b) => (opTime(last, b, "par") ?? opTime(last, b, "ST") ?? 0) - (opTime(last, a, "par") ?? opTime(last, a, "ST") ?? 0));
   chart("query-bars", {
     type: "bar",
-    data: { labels: sorted, datasets: [{ label: ".tet", data: sorted.map((o) => opTime(last, o)), backgroundColor: "#64748b" }] },
-    options: { indexAxis: "y", plugins: { legend: { display: false }, tooltip: tip(fmtMs) }, scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v} ms` } }, y: { ticks: { autoSkip: false } } } },
+    data: {
+      labels: sorted,
+      datasets: MODES.map((mode) => ({
+        label: mode === "ST" ? ".tet ST" : ".tet par",
+        data: sorted.map((o) => opTime(last, o, mode)),
+        backgroundColor: MODE_COLORS[mode],
+      })),
+    },
+    options: { indexAxis: "y", plugins: { tooltip: tip(fmtMs) }, scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v} ms` } }, y: { ticks: { autoSkip: false } } } },
+  });
+  chart("speedup-bars", {
+    type: "bar",
+    data: {
+      labels: ops,
+      datasets: MODES.map((mode) => ({
+        label: mode === "ST" ? "ST" : "Parallel",
+        data: ops.map((o) => median(formats.map((f) => speedup(last, o, mode, f)))),
+        backgroundColor: MODE_COLORS[mode],
+      })),
+    },
+    options: {
+      indexAxis: "y",
+      interaction: { mode: "index", axis: "y", intersect: false },
+      plugins: { tooltip: { callbacks: { label: (c) => {
+        const mode = MODES[c.datasetIndex], op = ops[c.dataIndex];
+        const parts = formats.map((f) => `${f} ${fmtSpeedup(last, op, mode, f)}`).join(", ");
+        return `${c.dataset.label}: ${fmtX(c.raw)} (${parts})`;
+      } } } },
+      scales: { x: { beginAtZero: true, ticks: { callback: (v) => `${v}×` } }, y: { ticks: { autoSkip: false } } },
+    },
   });
 
-  // History
   const labels = runs.map((r) => [day(r.date), r.commit.id.slice(0, 7)]);
   const line = (label, values, c) => ({ label, data: values, borderColor: c, backgroundColor: c, borderWidth: 2, pointRadius: 3, spanGaps: true });
-  const history = (id, datasets, f, axis, y = {}) => chart(id, {
+  const history = (id, datasets, f, axis, y = {}, detail) => chart(id, {
     type: "line",
     data: { labels, datasets },
     options: {
       interaction: { mode: "index", intersect: false },
       plugins: { tooltip: { itemSort: (a, b) => b.raw - a.raw, callbacks: {
         title: (items) => { const r = runs[items[0].dataIndex]; return `${r.commit.id.slice(0, 7)} ${(r.commit.message || "").split("\n")[0]}`; },
-        label: (c) => `${c.dataset.label}: ${f(c.raw)}`,
+        label: (c) => `${c.dataset.label}: ${detail ? detail(c) : f(c.raw)}`,
         footer: (items) => runs[items[0].dataIndex].extra,
       } } },
       scales: { y: { beginAtZero: true, ticks: { callback: axis }, ...y } },
@@ -185,9 +258,27 @@ function render() {
 
   history("convert-lines", formats.map((f) => line(f, runs.map((r) => r.convert[f] ?? null), color(f))), fmtS, (v) => `${v / 1000} s`);
 
-  const queryChart = history("query-lines", ops.map((o, i) => line(o, runs.map((r) => opTime(r, o)), OP_COLORS[i % OP_COLORS.length])), fmtMs, (v) => `${v} ms`, {
+  const speedMode = document.getElementById("speedup-mode");
+  const select = document.getElementById("speedup-op");
+  select.append(new Option("Median of all ops", ""), ...ops.map((o) => new Option(o, o)));
+  const speedupSeries = (f) => runs.map((r) => select.value ? speedup(r, select.value, speedMode.value, f) : median(ops.map((o) => speedup(r, o, speedMode.value, f))));
+  const speedChart = history("speedup-lines", formats.map((f) => line(f, speedupSeries(f), color(f))), fmtX, (v) => `${v}×`, {}, (c) => select.value ? fmtSpeedup(runs[c.dataIndex], select.value, speedMode.value, c.dataset.label) : fmtX(c.raw));
+  const refreshSpeed = () => {
+    speedChart.data.datasets.forEach((d) => { d.data = speedupSeries(d.label); });
+    speedChart.update();
+  };
+  select.addEventListener("change", refreshSpeed);
+  speedMode.addEventListener("change", refreshSpeed);
+
+  const queryMode = document.getElementById("query-mode");
+  const querySeries = (o) => runs.map((r) => opTime(r, o, queryMode.value));
+  const queryChart = history("query-lines", ops.map((o, i) => line(o, querySeries(o), OP_COLORS[i % OP_COLORS.length])), fmtMs, (v) => `${v} ms`, {
     type: "logarithmic", beginAtZero: false,
     ticks: { callback(v) { return this.type !== "logarithmic" || /^[125]0*$/.test(String(v)) ? `${v} ms` : ""; } },
+  });
+  queryMode.addEventListener("change", () => {
+    queryChart.data.datasets.forEach((d, i) => { d.data = querySeries(ops[i]); });
+    queryChart.update();
   });
   document.getElementById("log-scale").addEventListener("change", (e) => {
     const log = e.target.checked;
@@ -196,22 +287,27 @@ function render() {
     queryChart.update();
   });
 
-  // Table
   const body = document.getElementById("rows");
-  const row = (name, f, now, before, show) => {
+  for (const f of formats) {
     const tr = el("tr");
-    let change = el("td", "–");
-    if (now != null && before > 0) {
-      const pct = ((now - before) / before) * 100;
-      change = el("td", `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`, pct >= 10 ? "worse" : pct <= -10 ? "better" : "");
-    }
-    tr.append(el("td", name), el("td", f), el("td", show(now)), change);
+    tr.append(el("td", "convert"), el("td", f), el("td", fmtS(last.convert[f])), el("td", "–"), changeCell(last.convert[f], prev?.convert[f]), el("td", "–"), el("td", "–"), el("td", "–"), el("td", "–"), el("td", "–"));
     body.append(tr);
-  };
-  for (const f of formats) row("convert", f, last.convert[f], prev?.convert[f], fmtS);
+  }
   for (const o of ops) for (const f of formats) {
-    if (last.tet[o]?.[f] == null) continue;
-    row(o, f, last.tet[o][f], prev?.tet[o]?.[f], fmtMs);
+    if (MODES.every((mode) => timeAt(last, "tet", o, mode, f) == null)) continue;
+    const tr = el("tr");
+    tr.append(
+      el("td", o), el("td", f),
+      el("td", fmtMs(timeAt(last, "tet", o, "ST", f))),
+      el("td", fmtMs(timeAt(last, "tet", o, "par", f))),
+      changeCell(timeAt(last, "tet", o, "ST", f), prev && timeAt(prev, "tet", o, "ST", f)),
+      changeCell(timeAt(last, "tet", o, "par", f), prev && timeAt(prev, "tet", o, "par", f)),
+      el("td", fmtMs(timeAt(last, "source", o, "ST", f))),
+      el("td", fmtMs(timeAt(last, "source", o, "par", f))),
+      el("td", fmtX(speedup(last, o, "ST", f))),
+      el("td", fmtX(speedup(last, o, "par", f))),
+    );
+    body.append(tr);
   }
 }
 render();

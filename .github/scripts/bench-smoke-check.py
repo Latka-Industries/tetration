@@ -52,6 +52,23 @@ def main() -> int:
                 if row.get("mismatch"):
                     errors.append(f"value mismatch for {loc}")
 
+    if CHART_JSON.is_file() and REPORT_JSON.is_file():
+        chart = json.loads(CHART_JSON.read_text(encoding="utf-8"))
+        names = {entry.get("name") for entry in chart if isinstance(entry, dict)}
+        payload = json.loads(REPORT_JSON.read_text(encoding="utf-8"))
+        for row in payload.get("convert") or []:
+            if (row.get("convert_s") or 0) > 0:
+                name = f"{row.get('format')}/{row.get('tier')} convert"
+                if name not in names:
+                    errors.append(f"chart.json missing {name}")
+        for op, rows in (payload.get("operations") or {}).items():
+            for row in rows:
+                prefix = f"{row.get('format')}/{row.get('tier')}"
+                for suffix in (f"{op} ST", f"{op} par", f"source {op} ST", f"source {op} par"):
+                    name = f"{prefix} {suffix}"
+                    if name not in names:
+                        errors.append(f"chart.json missing {name}")
+
     if errors:
         print("bench smoke failed:", file=sys.stderr)
         for err in errors:

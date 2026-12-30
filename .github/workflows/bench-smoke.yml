@@ -96,6 +96,17 @@ jobs:
           git show FETCH_HEAD:.github/bench-chart/index.html > dev/bench/index.html
           git add dev/bench/index.html
 
+      # Process-start timings and single `.tet` series are not comparable to
+      # four-way serve timings. Drop that history once, before the first
+      # four-way publish (THI-934).
+      - name: Reset incomparable chart history
+        run: |
+          if [ -f dev/bench/data.js ] && ! grep -q ' mean ST' dev/bench/data.js; then
+            echo "Dropping pre-four-way chart history."
+            rm -f dev/bench/data.js
+            git add -u -- dev/bench/data.js || true
+          fi
+
       - name: Update chart history
         uses: benchmark-action/github-action-benchmark@v1.22.2
         with:

@@ -18,6 +18,7 @@
 
 ### Changed
 
+- Bench smoke charts record single-threaded and parallel `.tet` and source times for each default op, and the README links the charts from a top badge (THI-934).
 - `bench-large` times `.tet` queries through `tet query --serve`, so the reported time excludes process start.
 - Transform pass 2 writes dense tiles as contiguous slices. A fully covered dense spill streams those tiles to the file instead of mapping the whole output, and each worker writes its own slice.
 - `minmax` and `zscore` collect their paired pass-1 statistics in one scan.

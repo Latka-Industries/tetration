@@ -163,7 +163,7 @@ Results (gitignored):
 - `fixtures/bench_results/latest.md` — convenience copy of the last run
 - `fixtures/bench_results/runs/<git>_<timestamp>/report.md` — archived markdown
 - `fixtures/bench_results/runs/<git>_<timestamp>/report.json` — same run, machine-readable
-- `fixtures/bench_results/runs/<git>_<timestamp>/chart.json` — convert and `.tet` timings in `github-action-benchmark` format
+- `fixtures/bench_results/runs/<git>_<timestamp>/chart.json` — convert plus single-threaded and parallel `.tet` and source timings in `github-action-benchmark` format
 
 ## CI / local smoke (THI-895)
 
@@ -194,10 +194,11 @@ Peak disk per **extra_large** row ≈ **one** 20 GiB file (source or `.tet`, n
 
 Charts: <https://latka-industries.github.io/tetration/dev/bench/>
 
-- Each successful run on `main` records convert and `.tet` timings for every format and default op
-- The page shows the latest run as bars and the history as lines: convert time per format and median `.tet` time per op
+- Each successful run on `main` records convert time and, for every format and default op, single-threaded and parallel `.tet` and source timings
+- The page shows the latest run as bars and the history as lines: convert time per format, median `.tet` ST and parallel time per op, and speedup over the source format
 - Edit the page in [`.github/bench-chart/index.html`](../.github/bench-chart/index.html); the next published run copies it to `gh-pages`
 - History lives in `dev/bench/data.js` on the `gh-pages` branch, which is excluded from the signed-commits ruleset
+- The first publish after the four-way series lands drops any older process-start history, because those points are not comparable
 - Runs from other branches and local runs are not recorded; the chart only grows when someone dispatches the workflow
 - Shared runners are noisy, so treat single spikes with caution. Hover a history point to see the runner CPU
 

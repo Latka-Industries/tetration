@@ -419,10 +419,22 @@ def _build_chart_payload(payload: dict) -> list[dict]:
         for row in payload["convert"]
         if row["convert_s"] > 0
     ]
+
+    def append_ms(row: dict, label: str, seconds: float | None) -> None:
+        if seconds is not None:
+            chart.append(entry(row, label, "ms", seconds * 1000))
+
     for op, op_rows in payload["operations"].items():
         for row in op_rows:
-            if row["tet_s"] is not None:
-                chart.append(entry(row, op, "ms", row["tet_s"] * 1000))
+            four_way = row.get("tet_s_st") is not None or row.get("tet_s_par") is not None
+            if four_way:
+                append_ms(row, f"{op} ST", row.get("tet_s_st"))
+                append_ms(row, f"{op} par", row.get("tet_s_par"))
+                append_ms(row, f"source {op} ST", row.get("source_s"))
+                append_ms(row, f"source {op} par", row.get("source_s_par"))
+            else:
+                append_ms(row, op, row.get("tet_s"))
+                append_ms(row, f"source {op}", row.get("source_s"))
     return chart
 
 
